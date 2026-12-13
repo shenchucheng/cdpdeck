@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="55%" stop-color="#172554"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="42%" r="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32"/>
+      <stop offset="60%" stop-color="#818cf8" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mark" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="52%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#c084fc"/>
+    </linearGradient>
+    <linearGradient id="orbit" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.95"/>
+      <stop offset="50%" stop-color="#a5b4fc" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#e879f9" stop-opacity="0.95"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded squircle background -->
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#bg)"/>
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#glow)"/>
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="none" stroke="#818cf8" stroke-opacity="0.32" stroke-width="8"/>
+
+  <!-- Subtle antigravity orbital ring -->
+  <ellipse cx="256" cy="292" rx="164" ry="52" transform="rotate(-16 256 292)"
+           fill="none" stroke="url(#orbit)" stroke-width="20" stroke-linecap="round"
+           stroke-dasharray="360 140"/>
+
+  <!-- Bold stylized levitating "A" / delta chevron -->
+  <path d="M256 98 L374 374 L318 374 L256 218 L194 374 L138 374 Z"
+        fill="url(#mark)" stroke-linejoin="round"/>
+
+  <!-- Floating energy bar inside A -->
+  <rect x="218" y="274" width="76" height="28" rx="14" fill="#e0f2fe"/>
+
+  <!-- Luminous orbital spark node -->
+  <circle cx="388" cy="230" r="22" fill="#38bdf8"/>
+  <circle cx="388" cy="230" r="10" fill="#f8fafc"/>
+</svg>

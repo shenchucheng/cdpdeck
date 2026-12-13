@@ -1,0 +1,50 @@
+{
+  "manifest_version": 3,
+  "name": "CDPDeck",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "description": "Connect local AI agents to your Chrome browser via MCP with per-conversation color-coded tab groups, background CDP control, and zero permission prompts.",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "tabGroups",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "CDPDeck",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzNtXs8Koe6QA/8TrUk+f2hOevyEzEiOJLHHYBPpr8u21JZeMm/8ao8s5ki8Ds3lErjmHWjNFsrB9YB9anf0a3BB5NMQDNu0XyqU+M0gt65k6l65N/lj7hu2hn1hQBUvPNrMo8qF3OE+TyW6vy7nxzb5RAAwv5BD0Gzi/tIhaEga/2iyScUlRAvodqT3/3scS158amc0aDvR35he02Zf9bWl9esUCrVE5VgzJzzC7bL/CVG1U1nliN5X6qQjV5lxrqf6V1n3uo0DEZ2BzrqWhtP02I0Tf10tikGKY35rFRAT7ONDiX/gs2QbXzCCKysleTWvlI1m+5P10g8gL5kg2VQIDAQAB"
+}

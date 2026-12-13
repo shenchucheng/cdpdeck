@@ -1,0 +1,15 @@
+{
+  "name": "cdpdeck",
+  "displayName": "CDPDeck",
+  "version": "0.1.0",
+  "description": "Control your daily Chrome browser in the background via authenticated local CDP with per-conversation ownership-enforced Tab Groups, logged-in session reuse, and zero permission prompts.",
+  "homepage": "https://github.com/shenchucheng/cdpdeck",
+  "repository": "https://github.com/shenchucheng/cdpdeck",
+  "license": "MIT",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "在后台打开 GitHub 并帮我检查当前页面的主要内容",
+    "列出当前对话标签组里的所有网页标签",
+    "关闭当前对话在 Chrome 里打开的标签页分组"
+  ]
+}

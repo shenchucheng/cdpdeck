@@ -1,0 +1,476 @@
+import { BridgeError, ERROR_CODES } from "./errors.mjs";
+
+export const SUPPORTED_MCP_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const SCROLL_DIRS = new Set(["up", "down", "left", "right"]);
+const LOG_TYPES = new Set(["all", "console", "network"]);
+
+export function negotiateProtocolVersion(clientVersion) {
+  if (typeof clientVersion === "string" && SUPPORTED_MCP_VERSIONS.includes(clientVersion)) {
+    return clientVersion;
+  }
+  return SUPPORTED_MCP_VERSIONS[0];
+}
+
+export const TOOLS = [
+  {
+    name: "tab",
+    description:
+      "Manage Chrome tabs in this conversation's isolated color-coded Tab Group. Actions: list (tabs in session or all=true with redacted URLs), open (background tab by default), attach (explicitly pull an unowned user tab into this session), close (closes created tab or releases attached tab), close_session (closes created tabs and ungroups/releases attached tabs).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["list", "open", "attach", "close", "close_session"],
+          description: "Tab operation to perform."
+        },
+        sessionId: {
+          type: "string",
+          description: "Full conversation ID (/^[A-Za-z0-9_-]{1,64}$/)."
+        },
+        sessionTitle: {
+          type: "string",
+          description: "Optional human-readable group title (defaults to 'Deck·<first6>')."
+        },
+        url: { type: "string", description: "http(s) URL to open (for action='open')." },
+        active: {
+          type: "boolean",
+          description: "For action='open': switch Chrome to this tab (default false = background)."
+        },
+        all: {
+          type: "boolean",
+          description: "For action='list': list all non-incognito Chrome tabs across groups (URLs redacted)."
+        },
+        tabId: { type: "integer", minimum: 1, description: "Explicit tabId (for attach/close)." },
+        urlContains: { type: "string", description: "For action='attach': match open tab URL substring." },
+        titleContains: { type: "string", description: "For action='attach': match open tab title substring." }
+      },
+      required: ["action", "sessionId"]
+    }
+  },
+  {
+    name: "act",
+    description:
+      "Interact with a tab in the background. click, hover, and press_key dispatch trusted CDP input events; type, select_option, and scroll run atomic page DOM scripts in the target tab (use press_key for trusted keyboard events).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["click", "hover", "type", "press_key", "select_option", "scroll"],
+          description: "Interaction to perform."
+        },
+        sessionId: { type: "string", description: "Full conversation ID." },
+        tabId: { type: "integer", minimum: 1, description: "Target tabId (optional if session has a tab)." },
+        ref: { type: "string", description: "Element ref from latest snapshot, e.g. 'g1e3'." },
+        selector: { type: "string", description: "CSS selector fallback when ref is omitted." },
+        text: { type: "string", description: "Text to insert (for action='type')." },
+        clear: { type: "boolean", description: "For action='type': clear existing value first." },
+        pressEnter: { type: "boolean", description: "For action='type': press Enter after typing." },
+        key: {
+          type: "string",
+          description: "For action='press_key': Enter, Escape, Tab, Backspace, Space, ArrowDown, a, etc."
+        },
+        modifiers: {
+          type: "array",
+          items: { type: "string" },
+          description: "For action='press_key': Control, Shift, Alt, Meta."
+        },
+        value: { type: "string", description: "For action='select_option': option value attribute." },
+        label: { type: "string", description: "For action='select_option': visible option text." },
+        direction: {
+          type: "string",
+          enum: ["up", "down", "left", "right"],
+          description: "For action='scroll'."
+        },
+        amount: { type: "number", description: "For action='scroll': pixels (default 600)." }
+      },
+      required: ["action", "sessionId"]
+    }
+  },
+  {
+    name: "navigate",
+    description:
+      "Navigate an owned tab in this conversation's group to a new http(s) URL in the background without stealing focus.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionId: { type: "string", description: "Full conversation ID." },
+        tabId: {
+          type: "integer",
+          minimum: 1,
+          description: "Target tabId. If omitted, uses the most recently used tab in this session."
+        },
+        url: { type: "string", description: "Destination http(s) URL." }
+      },
+      required: ["sessionId", "url"]
+    }
+  },
+  {
+    name: "wait_for",
+    description:
+      "Wait in the background until specific visible text or a CSS selector appears on the page. Provide at least one of text or selector.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionId: { type: "string", description: "Full conversation ID." },
+        tabId: { type: "integer", minimum: 1, description: "Target tabId (optional)." },
+        text: { type: "string", description: "Visible text substring to wait for." },
+        selector: { type: "string", description: "CSS selector to wait for." },
+        timeoutMs: {
+          type: "integer",
+          minimum: 200,
+          maximum: 25000,
+          description: "Timeout in milliseconds (default 10000, range 200-25000)."
+        }
+      },
+      required: ["sessionId"]
+    }
+  },
+  {
+    name: "snapshot",
+    description:
+      "Inspect a tab's URL, title, visible text preview, and numbered interactive elements (refs like 'g1e1') with sensitive input values redacted.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionId: { type: "string", description: "Full conversation ID." },
+        tabId: { type: "integer", minimum: 1, description: "Target tabId (optional if session has a tab)." },
+        maxElements: {
+          type: "integer",
+          minimum: 10,
+          maximum: 200,
+          description: "Max interactive elements per page (default 60, range 10-200)."
+        },
+        offset: {
+          type: "integer",
+          minimum: 0,
+          description: "Pagination offset into interactive elements (default 0)."
+        },
+        textLimit: {
+          type: "integer",
+          minimum: 0,
+          maximum: 8000,
+          description: "Max visible textPreview chars (default 2000, range 0-8000)."
+        }
+      },
+      required: ["sessionId"]
+    }
+  },
+  {
+    name: "screenshot",
+    description:
+      "Capture a PNG screenshot of a tab in pure background via CDP (5s timeout, returns SCREENSHOT_UNAVAILABLE unless allowActivate=true).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionId: { type: "string", description: "Full conversation ID." },
+        tabId: { type: "integer", minimum: 1, description: "Target tabId (optional)." },
+        fullPage: { type: "boolean", description: "Capture full scrollable page up to 8000px (default false)." },
+        allowActivate: {
+          type: "boolean",
+          description: "Allow briefly activating an unpainted background tab in its window if pure background capture times out (default false)."
+        }
+      },
+      required: ["sessionId"]
+    }
+  },
+  {
+    name: "get_logs",
+    description:
+      "Retrieve recent browser console logs/exceptions and redacted network requests captured since debugger attachment.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionId: { type: "string", description: "Full conversation ID." },
+        tabId: { type: "integer", minimum: 1, description: "Target tabId (optional)." },
+        type: { type: "string", enum: ["all", "console", "network"], description: "Log kind (default 'all')." },
+        level: { type: "string", description: "Filter console entries by level (e.g. 'error', 'warn', 'exception')." },
+        urlContains: { type: "string", description: "Filter network entries by redacted URL substring." },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "Max entries per kind (default 20, max 100)." },
+        clear: { type: "boolean", description: "Clear buffered logs after reading." }
+      },
+      required: ["sessionId"]
+    }
+  },
+  {
+    name: "evaluate",
+    description:
+      "Evaluate a JavaScript expression in an owned tab via CDP Runtime.evaluate (disabled by default; requires evaluateEnabled toggle ON in extension popup).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionId: { type: "string", description: "Full conversation ID." },
+        tabId: { type: "integer", minimum: 1, description: "Target tabId (optional)." },
+        expression: { type: "string", maxLength: 20000, description: "JavaScript expression to evaluate (<= 20000 chars)." }
+      },
+      required: ["sessionId", "expression"]
+    }
+  }
+];
+
+const TAB_ACTION_MAP = Object.freeze({
+  list: "list_tabs",
+  open: "open_tab",
+  attach: "attach_tab",
+  close: "close_tab",
+  close_session: "close_session"
+});
+
+const ACT_ACTION_MAP = Object.freeze({
+  click: "click",
+  hover: "hover",
+  type: "type",
+  press_key: "press_key",
+  select_option: "select_option",
+  scroll: "scroll"
+});
+
+const DIRECT_TOOL_MAP = Object.freeze({
+  navigate: "navigate",
+  wait_for: "wait_for",
+  snapshot: "snapshot",
+  screenshot: "screenshot",
+  get_logs: "get_logs",
+  evaluate: "evaluate"
+});
+
+export const VALID_BRIDGE_METHODS = new Set([
+  ...Object.values(TAB_ACTION_MAP),
+  ...Object.values(ACT_ACTION_MAP),
+  ...Object.values(DIRECT_TOOL_MAP)
+]);
+
+export function resolveBridgeMethod(toolName, args) {
+  if (toolName === "tab") {
+    const act = args?.action;
+    return typeof act === "string" && Object.hasOwn(TAB_ACTION_MAP, act) ? TAB_ACTION_MAP[act] : null;
+  }
+  if (toolName === "act") {
+    const act = args?.action;
+    return typeof act === "string" && Object.hasOwn(ACT_ACTION_MAP, act) ? ACT_ACTION_MAP[act] : null;
+  }
+  return typeof toolName === "string" && Object.hasOwn(DIRECT_TOOL_MAP, toolName)
+    ? DIRECT_TOOL_MAP[toolName]
+    : null;
+}
+
+function checkHttpUrlOrThrow(rawUrl, { allowBlank = false } = {}) {
+  const s = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!s) {
+    throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "url must be a non-empty string.");
+  }
+  if (s === "about:blank") {
+    if (allowBlank) return;
+    throw new BridgeError(ERROR_CODES.URL_BLOCKED, 'URL "about:blank" is blocked for this operation.');
+  }
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch {
+    throw new BridgeError(ERROR_CODES.URL_BLOCKED, `Invalid or blocked URL: ${s.slice(0, 120)}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new BridgeError(
+      ERROR_CODES.URL_BLOCKED,
+      `Protocol "${parsed.protocol}" is blocked; only http: and https: are allowed.`
+    );
+  }
+}
+
+function assertOptionalBool(args, field) {
+  if (args[field] !== undefined && typeof args[field] !== "boolean") {
+    throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `${field} must be a boolean.`);
+  }
+}
+
+function assertOptionalString(args, field) {
+  if (args[field] !== undefined && typeof args[field] !== "string") {
+    throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `${field} must be a string.`);
+  }
+}
+
+function validateTabId(tabId) {
+  if (tabId === undefined) return;
+  if (!Number.isInteger(tabId) || tabId <= 0) {
+    throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "tabId must be a positive integer.");
+  }
+}
+
+function requireRefOrSelector(args, label) {
+  const hasRef = typeof args.ref === "string" && args.ref.trim().length > 0;
+  const hasSel = typeof args.selector === "string" && args.selector.trim().length > 0;
+  if (!hasRef && !hasSel) {
+    throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `${label} requires either ref or selector.`);
+  }
+}
+
+export function validateToolArgs(toolName, rawArgs) {
+  if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
+    throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "Tool arguments must be an object.");
+  }
+  const args = rawArgs;
+  if (typeof args.sessionId !== "string") {
+    throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "sessionId must be a string.");
+  }
+  const sid = args.sessionId;
+  if (!SESSION_ID_RE.test(sid)) {
+    throw new BridgeError(
+      ERROR_CODES.INVALID_PARAMS,
+      "sessionId is required and must match /^[A-Za-z0-9_-]{1,64}$/."
+    );
+  }
+  validateTabId(args.tabId);
+
+  if (toolName === "tab") {
+    if (typeof args.action !== "string" || !Object.hasOwn(TAB_ACTION_MAP, args.action)) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "Invalid tab action.");
+    }
+    assertOptionalString(args, "sessionTitle");
+    assertOptionalBool(args, "active");
+    assertOptionalBool(args, "all");
+    assertOptionalString(args, "urlContains");
+    assertOptionalString(args, "titleContains");
+    if (args.action === "open" && args.url !== undefined && args.url !== "") {
+      if (typeof args.url !== "string") {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "url must be a string.");
+      }
+      checkHttpUrlOrThrow(args.url, { allowBlank: false });
+    }
+    return;
+  }
+
+  if (toolName === "act") {
+    if (typeof args.action !== "string" || !Object.hasOwn(ACT_ACTION_MAP, args.action)) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "Invalid act action.");
+    }
+    assertOptionalString(args, "ref");
+    assertOptionalString(args, "selector");
+    assertOptionalBool(args, "clear");
+    assertOptionalBool(args, "pressEnter");
+    if (args.action === "click" || args.action === "hover") {
+      requireRefOrSelector(args, args.action);
+    } else if (args.action === "type") {
+      requireRefOrSelector(args, "type");
+      if (args.text !== undefined && typeof args.text !== "string") {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "type text must be a string.");
+      }
+      const hasText = typeof args.text === "string" && args.text.length > 0;
+      if (!hasText && args.pressEnter !== true) {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "type requires non-empty text or pressEnter=true.");
+      }
+    } else if (args.action === "select_option") {
+      requireRefOrSelector(args, "select_option");
+      assertOptionalString(args, "value");
+      assertOptionalString(args, "label");
+      if (args.value === undefined && args.label === undefined) {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "select_option requires value or label.");
+      }
+    } else if (args.action === "press_key") {
+      if (typeof args.key !== "string" || !args.key.trim()) {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "press_key requires a non-empty key.");
+      }
+      if (args.modifiers !== undefined) {
+        if (!Array.isArray(args.modifiers) || args.modifiers.some((m) => typeof m !== "string")) {
+          throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "modifiers must be an array of strings.");
+        }
+      }
+    } else if (args.action === "scroll") {
+      if (!SCROLL_DIRS.has(args.direction)) {
+        throw new BridgeError(
+          ERROR_CODES.INVALID_PARAMS,
+          "scroll requires direction in ['up', 'down', 'left', 'right']."
+        );
+      }
+      if (args.amount !== undefined && (typeof args.amount !== "number" || !Number.isFinite(args.amount) || args.amount <= 0)) {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "scroll amount must be a positive number.");
+      }
+    }
+    return;
+  }
+
+  if (toolName === "navigate") {
+    checkHttpUrlOrThrow(args.url, { allowBlank: false });
+    return;
+  }
+
+  if (toolName === "wait_for") {
+    assertOptionalString(args, "text");
+    assertOptionalString(args, "selector");
+    const hasText = typeof args.text === "string" && args.text.length > 0;
+    const hasSel = typeof args.selector === "string" && args.selector.trim().length > 0;
+    if (!hasText && !hasSel) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "wait_for requires text or selector.");
+    }
+    if (args.timeoutMs !== undefined) {
+      if (typeof args.timeoutMs !== "number" || !Number.isInteger(args.timeoutMs) || args.timeoutMs < 200 || args.timeoutMs > 25000) {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "wait_for timeoutMs must be an integer between 200 and 25000.");
+      }
+    }
+    return;
+  }
+
+  if (toolName === "snapshot") {
+    if (args.maxElements !== undefined) {
+      if (!Number.isInteger(args.maxElements) || args.maxElements < 10 || args.maxElements > 200) {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "maxElements must be an integer between 10 and 200.");
+      }
+    }
+    if (args.offset !== undefined) {
+      if (!Number.isInteger(args.offset) || args.offset < 0) {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "offset must be a non-negative integer.");
+      }
+    }
+    if (args.textLimit !== undefined) {
+      if (!Number.isInteger(args.textLimit) || args.textLimit < 0 || args.textLimit > 8000) {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "textLimit must be an integer between 0 and 8000.");
+      }
+    }
+    return;
+  }
+
+  if (toolName === "screenshot") {
+    assertOptionalBool(args, "fullPage");
+    assertOptionalBool(args, "allowActivate");
+    return;
+  }
+
+  if (toolName === "get_logs") {
+    assertOptionalString(args, "level");
+    assertOptionalString(args, "urlContains");
+    assertOptionalBool(args, "clear");
+    if (args.type !== undefined && !LOG_TYPES.has(args.type)) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "get_logs type must be 'all', 'console', or 'network'.");
+    }
+    if (args.limit !== undefined) {
+      if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100) {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "get_logs limit must be an integer between 1 and 100.");
+      }
+    }
+    return;
+  }
+
+  if (toolName === "evaluate") {
+    if (typeof args.expression !== "string" || !args.expression.trim()) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "evaluate requires a non-empty expression string.");
+    }
+    if (args.expression.length > 20000) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "evaluate expression must be <= 20000 characters.");
+    }
+    return;
+  }
+
+  throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "Unknown tool.");
+}
+
+export function budgetFor(toolName, args) {
+  if (toolName === "wait_for") {
+    const t = Math.min(Math.max(Number(args?.timeoutMs) || 10000, 200), 25000);
+    return t + 5000;
+  }
+  if (toolName === "navigate") return 30000;
+  if (toolName === "tab" && args?.action === "open") return 20000;
+  if (toolName === "screenshot") return 20000;
+  return 15000;
+}

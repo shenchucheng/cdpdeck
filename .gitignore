@@ -1,0 +1,13 @@
+# Local generated deployment & runtime files
+mcp_config.json
+server/config.json
+extension/bridge-config.js
+token
+.install.lock
+*.log
+logs/
+
+# Dependencies & OS/editor artifacts
+node_modules/
+.DS_Store
+Thumbs.db

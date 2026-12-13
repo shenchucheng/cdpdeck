@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>CDPDeck v2 E2E Fixture</title>
+  <style>
+    body { font-family: sans-serif; padding: 24px; line-height: 1.5; }
+    .row { margin: 12px 0; }
+    .occlude-wrap {
+      position: relative;
+      display: inline-block;
+      width: 220px;
+      height: 44px;
+    }
+    #btn-occluded {
+      width: 220px;
+      height: 44px;
+    }
+    #blocker {
+      position: absolute;
+      inset: 0;
+      background: rgba(239, 68, 68, 0.85);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 10;
+    }
+  </style>
+</head>
+<body>
+  <h1>CDPDeck v2 Fixture</h1>
+
+  <div class="row">
+    <input id="txt" type="text" placeholder="Enter note" />
+    <input id="pwd" type="password" value="s3cret" placeholder="Password" />
+    <span id="otp" contenteditable="true" autocomplete="one-time-code">998877</span>
+  </div>
+
+  <div class="row">
+    <button id="btn-count" type="button">Count</button>
+    <span id="status">clicked:0</span>
+  </div>
+
+  <div class="row">
+    <div class="occlude-wrap">
+      <button id="btn-occluded" type="button">Hidden Behind Overlay</button>
+      <div id="blocker">Overlay Blocker</div>
+    </div>
+  </div>
+
+  <div class="row">
+    <select id="sel">
+      <option value="a">Alpha</option>
+      <option value="b">Beta</option>
+    </select>
+    <span id="sel-out">selected:a</span>
+  </div>
+
+  <div class="row">
+    <button id="btn-fetch" type="button">Fetch API</button>
+    <span id="fetch-out">idle</span>
+  </div>
+
+  <div class="row">
+    <a id="popup-link" href="/popup.html" target="_blank">Open Popup</a>
+  </div>
+
+  <div class="row" aria-label="Pagination fixture buttons">
+    <button type="button">Extra 1</button>
+    <button type="button">Extra 2</button>
+    <button type="button">Extra 3</button>
+    <button type="button">Extra 4</button>
+    <button type="button">Extra 5</button>
+    <button type="button">Extra 6</button>
+  </div>
+
+  <script>
+    let count = 0;
+    document.getElementById("btn-count").addEventListener("click", () => {
+      count += 1;
+      document.getElementById("status").textContent = "clicked:" + count;
+      setTimeout(() => {
+        document.getElementById("status").textContent = "clicked:" + count + " async-ready";
+      }, 350);
+    });
+    document.getElementById("sel").addEventListener("change", (e) => {
+      document.getElementById("sel-out").textContent = "selected:" + e.target.value;
+    });
+    document.getElementById("btn-fetch").addEventListener("click", async () => {
+      const r = await fetch("/api?token=secret");
+      const j = await r.json();
+      document.getElementById("fetch-out").textContent = j.ok ? "fetched" : "err";
+    });
+  </script>
+</body>
+</html>
