@@ -66,6 +66,13 @@
     <a id="popup-link" href="/popup.html" target="_blank">Open Popup</a>
   </div>
 
+  <div class="row">
+    <input id="file-single" type="file" accept=".csv,.xlsx" style="display:none" />
+    <span id="file-single-out">none</span>
+    <input id="file-multi" type="file" multiple style="display:none" />
+    <span id="file-multi-out">none</span>
+  </div>
+
   <div class="row" aria-label="Pagination fixture buttons">
     <button type="button">Extra 1</button>
     <button type="button">Extra 2</button>
@@ -92,6 +99,14 @@
       const j = await r.json();
       document.getElementById("fetch-out").textContent = j.ok ? "fetched" : "err";
     });
+    function bindFileOut(inputId, outId) {
+      document.getElementById(inputId).addEventListener("change", (e) => {
+        const names = Array.from(e.target.files || []).map((f) => f.name);
+        document.getElementById(outId).textContent = `trusted:${e.isTrusted}:${names.join(",")}`;
+      });
+    }
+    bindFileOut("file-single", "file-single-out");
+    bindFileOut("file-multi", "file-multi-out");
   </script>
 </body>
 </html>

@@ -130,6 +130,7 @@ node install.mjs
 - **状态徽章**：绿色 **`ON`** 表示已连上本地 MCP 桥接；灰色表示未连接或已暂停。
 - **启用 / 暂停开关**：点击暂停会**立即冻结**所有 AI 浏览器操作并分离已附着调试器，直到你手动恢复。
 - **允许执行任意 JS（`evaluate`）**：默认**关闭**，仅在确需页面内执行自定义脚本时手动开启。
+- **允许静默上传本地文件（`upload_file`）**：默认**关闭**，开启后可在后台静默向 `<input type="file">`（含隐藏上传控件）注入本地文件路径，不弹系统文件选择框。
 - **活跃对话分组列表**：每个 AI 对话对应一行，支持一键 **查看**（聚焦该分组）或 **关闭**（关闭 AI 创建的标签页，已附着的个人标签页仅退组不关闭）。
 
 ### 2. 常见对话指令示例
@@ -146,7 +147,7 @@ node install.mjs
 | `tab` | `open` / `attach` / `list` / `close` / `close_session` 标签页与会话分组管理 |
 | `navigate` | `goto` / `reload` / `back` / `forward` 页面导航 |
 | `snapshot` | 获取页面精简无障碍树与稳定元素引用（`g<N>e<M>`），自动脱敏密码与敏感字段 |
-| `act` | `click` / `hover` / `type` / `press_key` / `select_option` / `scroll` 后台交互 |
+| `act` | `click` / `hover` / `type` / `press_key` / `select_option` / `scroll` / `upload_file` 后台交互与静默本地文件上传 |
 | `wait_for` | 等待元素、文本、URL 变化或页面空闲 |
 | `screenshot` | 后台优先截图（支持 `fullPage`，默认不抢焦点） |
 | `get_logs` | 采集控制台日志与网络请求记录（自动脱敏 URL 查询参数） |

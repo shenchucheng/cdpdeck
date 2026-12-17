@@ -49,6 +49,56 @@ describe("protocol.mjs validation, negotiation, and budgets", () => {
     assert.throws(() => validateToolArgs("act", { action: "press_key", sessionId: "s1" }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
     assert.throws(() => validateToolArgs("act", { action: "scroll", sessionId: "s1", direction: "diag" }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
     validateToolArgs("act", { action: "scroll", sessionId: "s1", direction: "down", amount: 300 });
+
+    // upload_file validation (Windows & POSIX absolute paths, rejects traversal/relative/UNC/empty)
+    validateToolArgs("act", {
+      action: "upload_file",
+      sessionId: "s1",
+      ref: "g1e1",
+      files: ["C:\\Users\\demo\\report.csv", "D:/data/sheet.xlsx"]
+    });
+    validateToolArgs("act", {
+      action: "upload_file",
+      sessionId: "s1",
+      selector: "#file-single",
+      files: ["/tmp/sample.csv"]
+    });
+    assert.throws(
+      () => validateToolArgs("act", { action: "upload_file", sessionId: "s1", files: ["/tmp/a.csv"] }),
+      (e) => e.code === ERROR_CODES.INVALID_PARAMS
+    );
+    assert.throws(
+      () => validateToolArgs("act", { action: "upload_file", sessionId: "s1", ref: "g1e1", files: [] }),
+      (e) => e.code === ERROR_CODES.INVALID_PARAMS
+    );
+    assert.throws(
+      () =>
+        validateToolArgs("act", {
+          action: "upload_file",
+          sessionId: "s1",
+          ref: "g1e1",
+          files: Array.from({ length: 21 }, (_, i) => `/tmp/f${i}.csv`)
+        }),
+      (e) => e.code === ERROR_CODES.INVALID_PARAMS
+    );
+    for (const badPath of [
+      "report.csv",
+      "./report.csv",
+      "C:rel.csv",
+      "/tmp/../etc/passwd",
+      "C:\\Users\\..\\secret.txt",
+      "\\\\server\\share\\a.csv",
+      "//server/share/a.csv",
+      "/",
+      "C:\\",
+      "/tmp/bad\u0000.csv"
+    ]) {
+      assert.throws(
+        () => validateToolArgs("act", { action: "upload_file", sessionId: "s1", ref: "g1e1", files: [badPath] }),
+        (e) => e.code === ERROR_CODES.INVALID_PARAMS,
+        `expected INVALID_PARAMS for ${badPath}`
+      );
+    }
   });
 
   it("validates wait_for, snapshot, get_logs, and evaluate", () => {

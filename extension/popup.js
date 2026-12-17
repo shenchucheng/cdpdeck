@@ -38,6 +38,7 @@ async function refresh() {
 
   document.getElementById("toggleEnabled").checked = Boolean(state.settings?.enabled);
   document.getElementById("toggleEvaluate").checked = Boolean(state.settings?.evaluateEnabled);
+  document.getElementById("toggleFileUpload").checked = Boolean(state.settings?.fileUploadEnabled);
   document.getElementById("portLabel").textContent = `本地端口 127.0.0.1:${state.settings?.port || 19222}`;
 
   const pauseWarn = document.getElementById("pauseWarning");
@@ -181,22 +182,27 @@ document.getElementById("toggleEnabled").addEventListener("change", async (e) =>
   void refresh();
 });
 
-document.getElementById("toggleEvaluate").addEventListener("change", async (e) => {
-  try {
-    const res = await chrome.runtime.sendMessage({
-      type: "POPUP_SET_SETTINGS",
-      patch: { evaluateEnabled: e.target.checked }
-    });
-    if (res && res.ok === false && res.error) {
-      lastSettingsError = res.error;
-    } else {
-      lastSettingsError = "";
+function bindToggleSetting(elId, settingKey) {
+  document.getElementById(elId).addEventListener("change", async (e) => {
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: "POPUP_SET_SETTINGS",
+        patch: { [settingKey]: e.target.checked }
+      });
+      if (res && res.ok === false && res.error) {
+        lastSettingsError = res.error;
+      } else {
+        lastSettingsError = "";
+      }
+    } catch (err) {
+      lastSettingsError = `保存设置失败: ${err?.message || err}`;
     }
-  } catch (err) {
-    lastSettingsError = `保存设置失败: ${err?.message || err}`;
-  }
-  void refresh();
-});
+    void refresh();
+  });
+}
+
+bindToggleSetting("toggleEvaluate", "evaluateEnabled");
+bindToggleSetting("toggleFileUpload", "fileUploadEnabled");
 
 document.getElementById("btnReconnect").addEventListener("click", async () => {
   await chrome.runtime.sendMessage({ type: "POPUP_RECONNECT" });

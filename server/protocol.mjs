@@ -52,13 +52,13 @@ export const TOOLS = [
   {
     name: "act",
     description:
-      "Interact with a tab in the background. click, hover, and press_key dispatch trusted CDP input events; type, select_option, and scroll run atomic page DOM scripts in the target tab (use press_key for trusted keyboard events).",
+      "Interact with a tab in the background. click, hover, and press_key dispatch trusted CDP input events; type, select_option, and scroll run atomic page DOM scripts in the target tab (use press_key for trusted keyboard events); upload_file sets local file paths on a (visible or hidden) <input type=\"file\"> via CDP DOM.setFileInputFiles without opening a native file dialog (disabled by default; requires fileUploadEnabled toggle ON in extension popup).",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["click", "hover", "type", "press_key", "select_option", "scroll"],
+          enum: ["click", "hover", "type", "press_key", "select_option", "scroll", "upload_file"],
           description: "Interaction to perform."
         },
         sessionId: { type: "string", description: "Full conversation ID." },
@@ -84,7 +84,15 @@ export const TOOLS = [
           enum: ["up", "down", "left", "right"],
           description: "For action='scroll'."
         },
-        amount: { type: "number", description: "For action='scroll': pixels (default 600)." }
+        amount: { type: "number", description: "For action='scroll': pixels (default 600)." },
+        files: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          maxItems: 20,
+          description:
+            "For action='upload_file': 1-20 absolute local file paths (Windows e.g. C:\\Users\\...\\file.csv or POSIX /path/to/file.csv)."
+        }
       },
       required: ["action", "sessionId"]
     }
@@ -224,7 +232,8 @@ const ACT_ACTION_MAP = Object.freeze({
   type: "type",
   press_key: "press_key",
   select_option: "select_option",
-  scroll: "scroll"
+  scroll: "scroll",
+  upload_file: "upload_file"
 });
 
 const DIRECT_TOOL_MAP = Object.freeze({
@@ -303,6 +312,39 @@ function requireRefOrSelector(args, label) {
   const hasSel = typeof args.selector === "string" && args.selector.trim().length > 0;
   if (!hasRef && !hasSel) {
     throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `${label} requires either ref or selector.`);
+  }
+}
+
+export function validateUploadFilePaths(files) {
+  if (!Array.isArray(files) || files.length < 1 || files.length > 20) {
+    throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "upload_file requires files as an array of 1 to 20 paths.");
+  }
+  for (const raw of files) {
+    if (typeof raw !== "string" || raw.trim().length === 0 || raw.length > 4096) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "Each file path must be a non-empty string (<= 4096 chars).");
+    }
+    if (/[\x00-\x1f]/.test(raw)) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "File path contains invalid control characters.");
+    }
+    if (/^\\\\/.test(raw) || /^\/\//.test(raw)) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "UNC or network paths are not allowed in upload_file.");
+    }
+    const isWinAbs = /^[A-Za-z]:[\\/]/.test(raw);
+    const isPosixAbs = raw.startsWith("/");
+    if (!isWinAbs && !isPosixAbs) {
+      throw new BridgeError(
+        ERROR_CODES.INVALID_PARAMS,
+        `File path must be an absolute local path: ${raw.slice(0, 120)}`
+      );
+    }
+    const rest = isWinAbs ? raw.slice(3) : raw.slice(1);
+    const segments = rest.split(/[\\/]+/).filter(Boolean);
+    if (segments.length === 0) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `File path must include a file name: ${raw.slice(0, 120)}`);
+    }
+    if (segments.some((seg) => seg === "..")) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "File path must not contain '..' traversal segments.");
+    }
   }
 }
 
@@ -386,6 +428,9 @@ export function validateToolArgs(toolName, rawArgs) {
       if (args.amount !== undefined && (typeof args.amount !== "number" || !Number.isFinite(args.amount) || args.amount <= 0)) {
         throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "scroll amount must be a positive number.");
       }
+    } else if (args.action === "upload_file") {
+      requireRefOrSelector(args, "upload_file");
+      validateUploadFilePaths(args.files);
     }
     return;
   }

@@ -29,6 +29,7 @@
    - `redactUrl` 保留 `origin + pathname`，有查询参数时替换为 `?<redacted>`，用于网络日志与 `list_tabs all:true` 输出；`list_tabs` 排除隐身标签。
    - `snapshot` 对 `type=password|hidden` 或 `autocomplete` 含 `one-time-code|cc-|current-password|new-password` 的输入不输出 `value` 也不作 `label`。
    - `evaluateEnabled` 独立配置项默认 `false`（初始化清理旧 `fullCdp`），关闭时返回 `EVALUATE_DISABLED`；expression 上限 20,000 字符。
+   - `fileUploadEnabled` 独立配置项默认 `false`，关闭时返回 `FILE_UPLOAD_DISABLED`；`act(action="upload_file")` 校验 1–20 个本地绝对路径（拒绝相对路径、`..` 穿越与 UNC 路径），通过 `DOM.setFileInputFiles` 静默绑定文件并支持 `snapshot` 暴露隐藏 `<input type="file">`（不触发系统文件选择框）。
 
 ## 2. 稳定性与协议加固（P1）
 1. **RFC 6455 加固**（`server/ws.mjs`）：校验 HTTP 升级头（`Upgrade: websocket`、`Sec-WebSocket-Version: 13`、24 字符 base64 key，否则 400）；强制客户端掩码、RSV=0、合法操作码、控制帧 FIN 且 ≤125 字节、分片顺序（违规 close `1002`）；二进制帧 close `1003`；单消息/分片累积 >16 MiB close `1009`；`TextDecoder('utf-8',{fatal:true})` 失败 close `1007`；发送回压 `writableLength > 32 MiB` 时 `terminate()`；最大连接数 32；每连接最大在途请求 32（`TOO_MANY_REQUESTS`）；JSON 非对象消息丢弃。

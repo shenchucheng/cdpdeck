@@ -18,6 +18,7 @@ const DEFAULT_PORT = Number(BRIDGE_CONFIG?.port) || 19222;
 const DEFAULT_SETTINGS = {
   enabled: true,
   evaluateEnabled: false,
+  fileUploadEnabled: false,
   port: DEFAULT_PORT
 };
 
@@ -503,6 +504,7 @@ async function getSettings(ctx = null) {
   return {
     enabled: Boolean(stored.enabled),
     evaluateEnabled: Boolean(stored.evaluateEnabled),
+    fileUploadEnabled: Boolean(stored.fileUploadEnabled),
     port: Number(stored.port) || DEFAULT_PORT
   };
 }
@@ -1371,6 +1373,12 @@ async function cdp(tabId, method, params = {}, ctx = null, opts = null) {
       "JavaScript evaluation is disabled in the CDPDeck extension popup."
     );
   }
+  if (opts?.requireFileUpload && !settings.fileUploadEnabled) {
+    throw new BridgeError(
+      ERROR_CODES.FILE_UPLOAD_DISABLED,
+      "Local file upload is disabled in the CDPDeck extension popup."
+    );
+  }
   if (ctx?.boundTabId === tabId && (tabNavGen.get(tabId) || 0) !== ctx.boundNavGen) {
     throw new BridgeError(ERROR_CODES.STALE_REF, "Tab navigated before debugger attach; retry against updated page.");
   }
@@ -1401,6 +1409,12 @@ async function cdp(tabId, method, params = {}, ctx = null, opts = null) {
     throw new BridgeError(
       ERROR_CODES.EVALUATE_DISABLED,
       "JavaScript evaluation is disabled in the CDPDeck extension popup."
+    );
+  }
+  if (opts?.requireFileUpload && !after.fileUploadEnabled) {
+    throw new BridgeError(
+      ERROR_CODES.FILE_UPLOAD_DISABLED,
+      "Local file upload is disabled in the CDPDeck extension popup."
     );
   }
   assertContextActive(ctx);
@@ -2101,7 +2115,8 @@ async function handleCommand(method, params = {}, ctx = null) {
         version: chrome.runtime.getManifest?.().version || "0.1.0",
         protocol: BRIDGE_PROTOCOL_VERSION,
         enabled: settings.enabled,
-        evaluateEnabled: settings.evaluateEnabled
+        evaluateEnabled: settings.evaluateEnabled,
+        fileUploadEnabled: settings.fileUploadEnabled
       };
 
     case "list_tabs": {
@@ -2553,11 +2568,16 @@ async function handleCommand(method, params = {}, ctx = null) {
           const INTERACTIVE = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="radio"], [role="menuitem"], [contenteditable="true"], summary';
           const nodes = Array.from(document.querySelectorAll(INTERACTIVE));
           const visible = [];
+          const hiddenFileInputs = new WeakSet();
           for (const el of nodes) {
-            if (isHiddenInClosedDetails(el)) continue;
+            const isFileInput = el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'file';
             const rect = el.getBoundingClientRect();
             const style = window.getComputedStyle(el);
-            if (style.display === 'none' || style.visibility === 'hidden' || rect.width === 0 || rect.height === 0) continue;
+            const isHiddenEl = style.display === 'none' || style.visibility === 'hidden' || rect.width === 0 || rect.height === 0;
+            if (!isFileInput && (isHiddenInClosedDetails(el) || isHiddenEl)) continue;
+            if (isFileInput && (isHiddenInClosedDetails(el) || isHiddenEl)) {
+              hiddenFileInputs.add(el);
+            }
             visible.push(el);
           }
           function isSensitive(el) {
@@ -2636,11 +2656,12 @@ async function handleCommand(method, params = {}, ctx = null) {
               });
               continue;
             }
+            const isFileInput = tag === 'input' && type.toLowerCase() === 'file';
             const label = (
               el.getAttribute('aria-label') ||
               el.getAttribute('placeholder') ||
               el.getAttribute('title') ||
-              safeVisibleText(el, 120) ||
+              (isFileInput ? (safeVisibleText(el.labels?.[0], 120) || el.getAttribute('name') || el.id || '') : safeVisibleText(el, 120)) ||
               el.value ||
               ''
             ).replace(/\\s+/g, ' ').trim().slice(0, 100);
@@ -2655,6 +2676,12 @@ async function handleCommand(method, params = {}, ctx = null) {
               label
             };
             if (href) item.href = href;
+            if (isFileInput) {
+              if (hiddenFileInputs.has(el)) item.hidden = true;
+              const acc = el.getAttribute('accept');
+              if (acc) item.accept = acc;
+              if (el.multiple) item.multiple = true;
+            }
             if (tag === 'input' || tag === 'textarea' || tag === 'select') {
               item.value = String(el.value || '').slice(0, 80);
             }
@@ -3163,6 +3190,117 @@ async function handleCommand(method, params = {}, ctx = null) {
           ctx
         );
         return { ok: true, tabId: tab.id, ...res.result?.value };
+      });
+    }
+
+    case "upload_file": {
+      if (!settings.fileUploadEnabled) {
+        throw new BridgeError(
+          ERROR_CODES.FILE_UPLOAD_DISABLED,
+          "Local file upload is disabled in the CDPDeck extension popup."
+        );
+      }
+      const files = params.files;
+      if (!Array.isArray(files) || files.length < 1 || files.length > 20) {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "upload_file requires files as an array of 1 to 20 paths.");
+      }
+      for (const raw of files) {
+        if (typeof raw !== "string" || raw.trim().length === 0 || raw.length > 4096) {
+          throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "Each file path must be a non-empty string (<= 4096 chars).");
+        }
+        if (/[\x00-\x1f]/.test(raw) || /^\\\\/.test(raw) || /^\/\//.test(raw)) {
+          throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "Invalid or unsupported file path.");
+        }
+        const isWinAbs = /^[A-Za-z]:[\\/]/.test(raw);
+        const isPosixAbs = raw.startsWith("/");
+        if (!isWinAbs && !isPosixAbs) {
+          throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `File path must be absolute: ${raw.slice(0, 120)}`);
+        }
+        const rest = isWinAbs ? raw.slice(3) : raw.slice(1);
+        const segments = rest.split(/[\\/]+/).filter(Boolean);
+        if (segments.length === 0 || segments.some((seg) => seg === "..")) {
+          throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "Invalid file path or traversal segment.");
+        }
+      }
+
+      return withOwnedTab(params, { allowBlank: false, ctx }, async (tab) => {
+        const target = resolveRefOrSelector(tab.id, params);
+        const locateExpr = `(() => {
+          const el = document.querySelector(${JSON.stringify(target.selector)});
+          if (!el) return "__CDPDECK_ERR__:missing:File input element not found";
+          if (el.tagName.toLowerCase() !== "input" || (el.getAttribute("type") || "").toLowerCase() !== "file") {
+            return "__CDPDECK_ERR__:invalid:Target element is not an <input type=\\"file\\">";
+          }
+          if (el.disabled) return "__CDPDECK_ERR__:disabled:Target file input is disabled";
+          if (${files.length} > 1 && !el.multiple) {
+            return "__CDPDECK_ERR__:not_multiple:Target file input does not have the multiple attribute";
+          }
+          return el;
+        })()`;
+
+        let objectId = null;
+        try {
+          const evalRes = await cdp(
+            tab.id,
+            "Runtime.evaluate",
+            { expression: locateExpr, returnByValue: false },
+            ctx,
+            { requireFileUpload: true }
+          );
+          if (evalRes.exceptionDetails) {
+            const rawErr =
+              evalRes.exceptionDetails.exception?.description ||
+              evalRes.exceptionDetails.text ||
+              "Failed to locate file input";
+            throw new BridgeError(ERROR_CODES.INVALID_PARAMS, String(rawErr).slice(0, 500));
+          }
+          if (evalRes.result?.type === "string" && typeof evalRes.result.value === "string") {
+            const val = evalRes.result.value;
+            if (val.startsWith("__CDPDECK_ERR__:missing:")) {
+              throw new BridgeError(
+                target.isRef ? ERROR_CODES.STALE_REF : ERROR_CODES.ELEMENT_NOT_FOUND,
+                val.slice("__CDPDECK_ERR__:missing:".length)
+              );
+            }
+            if (val.startsWith("__CDPDECK_ERR__:")) {
+              const parts = val.split(":");
+              throw new BridgeError(ERROR_CODES.INVALID_PARAMS, parts.slice(3).join(":") || "Invalid file input");
+            }
+          }
+          objectId = evalRes.result?.objectId || null;
+          if (!objectId) {
+            throw new BridgeError(ERROR_CODES.ELEMENT_NOT_FOUND, "Unable to resolve file input DOM node.");
+          }
+
+          await cdp(
+            tab.id,
+            "DOM.setFileInputFiles",
+            { objectId, files },
+            ctx,
+            { requireFileUpload: true }
+          );
+
+          const verifyRes = await cdp(
+            tab.id,
+            "Runtime.callFunctionOn",
+            {
+              objectId,
+              functionDeclaration:
+                "function() { return Array.from(this.files || []).map((f) => ({ name: f.name, size: f.size, type: f.type })); }",
+              returnByValue: true
+            },
+            ctx,
+            { requireFileUpload: true }
+          );
+          const uploaded = Array.isArray(verifyRes.result?.value) ? verifyRes.result.value : [];
+          return { ok: true, tabId: tab.id, fileCount: uploaded.length, files: uploaded };
+        } finally {
+          if (objectId && attachedTabs.has(tab.id)) {
+            await chrome.debugger
+              .sendCommand({ tabId: tab.id }, "Runtime.releaseObject", { objectId })
+              .catch(() => {});
+          }
+        }
       });
     }
 

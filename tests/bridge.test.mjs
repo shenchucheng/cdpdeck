@@ -244,6 +244,19 @@ describe("bridge.test.mjs — MCP stdio, auth, cancel, peer failover, heartbeat"
             err.code = "STALE_REF";
             throw err;
           }
+          if (method === "upload_file") {
+            if (params.selector === "#disabled-upload") {
+              const err = new Error("Local file upload is disabled in the CDPDeck extension popup.");
+              err.code = "FILE_UPLOAD_DISABLED";
+              throw err;
+            }
+            return {
+              ok: true,
+              tabId: 12,
+              fileCount: params.files.length,
+              files: params.files.map((f) => ({ name: path.basename(f), size: 42, type: "text/csv" }))
+            };
+          }
           return { ok: true, method };
         }
       });
@@ -306,6 +319,34 @@ describe("bridge.test.mjs — MCP stdio, auth, cancel, peer failover, heartbeat"
       });
       assert.equal(peerRes.result.isError, undefined);
       assert.deepEqual(JSON.parse(peerRes.result.content[0].text), { ok: true, method: "list_tabs" });
+
+      // 6b. upload_file forwarding via Peer and FILE_UPLOAD_DISABLED propagation via Leader
+      const uploadDisabledRes = await leader.call("tools/call", {
+        name: "act",
+        arguments: {
+          action: "upload_file",
+          sessionId: "sess-1",
+          selector: "#disabled-upload",
+          files: ["/tmp/report.csv"]
+        }
+      });
+      assert.equal(uploadDisabledRes.result.isError, true);
+      assert.equal(JSON.parse(uploadDisabledRes.result.content[0].text).code, "FILE_UPLOAD_DISABLED");
+
+      const uploadPeerRes = await peer.call("tools/call", {
+        name: "act",
+        arguments: {
+          action: "upload_file",
+          sessionId: "sess-1",
+          ref: "g1e9",
+          files: ["/tmp/report.csv"]
+        }
+      });
+      assert.equal(uploadPeerRes.result.isError, undefined);
+      const uploadPeerBody = JSON.parse(uploadPeerRes.result.content[0].text);
+      assert.equal(uploadPeerBody.ok, true);
+      assert.equal(uploadPeerBody.fileCount, 1);
+      assert.equal(uploadPeerBody.files[0].name, "report.csv");
 
       // 7. Extension disconnect rejects pending request immediately (< 1s)
       const holdPromise2 = peer.call("tools/call", {
