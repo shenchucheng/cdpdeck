@@ -13,7 +13,8 @@ export async function connectFakeExtension({
   protocol = 2,
   respondToPing = true,
   onRequest = async () => ({ ok: true }),
-  onCancel = () => {}
+  onCancel = () => {},
+  onMessage = () => {}
 }) {
   const client = await rawUpgrade({
     port,
@@ -89,6 +90,7 @@ export async function connectFakeExtension({
         onCancel(msg.id);
         continue;
       }
+      onMessage(msg);
       if (msg.type === "request" && msg.id != null) {
         void (async () => {
           try {

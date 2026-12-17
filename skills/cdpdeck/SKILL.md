@@ -1,11 +1,11 @@
 ---
 name: cdpdeck
-description: "Control the user's daily Chrome browser in the background via the CDPDeck MCP server (browser: tab, act, navigate, wait_for, snapshot, screenshot, get_logs, evaluate) with per-conversation ownership-isolated Tab Groups, logged-in session reuse, and zero Chrome remote-debugging prompts. Use whenever the user asks to open, inspect, click, type, scroll, screenshot, or automate pages in their daily Chrome browser; do not use for local CLI, git, curl, or pure coding tasks."
+description: "Control the user's daily Chrome browser in the background via the CDPDeck MCP server (browser: tab, act, navigate, wait_for, snapshot, screenshot, get_logs, evaluate, record) with per-conversation ownership-isolated Tab Groups, logged-in session reuse, and zero Chrome remote-debugging prompts. Use whenever the user asks to open, inspect, click, type, scroll, screenshot, record, or automate pages in their daily Chrome browser; do not use for local CLI, git, curl, or pure coding tasks."
 ---
 
 # CDPDeck
 
-Use the `browser` MCP server (8 tools: `tab`, `act`, `navigate`, `wait_for`, `snapshot`, `screenshot`, `get_logs`, `evaluate`) to control the user's live Chrome browser silently in the background.
+Use the `browser` MCP server (9 tools: `tab`, `act`, `navigate`, `wait_for`, `snapshot`, `screenshot`, `get_logs`, `evaluate`, `record`) to control the user's live Chrome browser silently in the background.
 
 ## Core Rules
 
@@ -28,11 +28,13 @@ Use the `browser` MCP server (8 tools: `tab`, `act`, `navigate`, `wait_for`, `sn
      - `scroll`: `direction` (`"up" | "down" | "left" | "right"`, required) + optional `amount`
      - `upload_file`: (`ref` or `selector`) + `files` (1–20 absolute local paths, e.g. Windows `C:\Users\...\file.csv` in WSL→Windows mode or POSIX `/path/to/file.csv`; disabled by default, requires "允许静默上传本地文件（upload_file）" enabled in extension popup)
    - **JavaScript**: `evaluate(sessionId, tabId?, expression)` (disabled by default; requires "允许执行任意 JS（evaluate）" enabled in extension popup).
+   - **Record (Video-only)**: `record(action="start" | "stop" | "status", sessionId, tabId?, format?, maxWidth?, maxHeight?, quality?, everyNthFrame?, maxDurationSec?, filename?)` captures background viewport frames via `Page.startScreencast` (no audio; extension icon badge switches to red `REC`; `stop` saves MP4/WebM/GIF via `ffmpeg` or falls back to raw JPEG frames + offline `player.html`).
 4. **Error Handling & Recovery**:
    - Tool errors return JSON `{"code","message","retryable"}`:
      - `STALE_REF`: Re-run `snapshot` to obtain fresh `g<gen>e<n>` refs before retrying.
      - `OCCLUDED`: Target element is covered by another element (modal/overlay); dismiss/scroll the blocker or inspect with `snapshot`/`screenshot`.
      - `TAB_NOT_OWNED` / `NO_SESSION_TAB`: Only operate on tabs opened or explicitly attached in this `sessionId`.
+     - `ALREADY_RECORDING` / `NOT_RECORDING`: One active recording per tab/session; check `record(action="status")` before starting/stopping.
      - `URL_BLOCKED` / `EVALUATE_DISABLED` / `FILE_UPLOAD_DISABLED` / `PAUSED`: Do not retry blindly; inform the user if a toggle or blocked URL prevents the action.
      - `SCREENSHOT_UNAVAILABLE` / `LOAD_TIMEOUT` / `EXTENSION_DISCONNECTED` / `PEER_NOT_READY`: Retryable (`retryable: true`).
 5. **Confirm Sensitive Actions**:

@@ -13,6 +13,7 @@
     "url": "https://github.com/shenchucheng/cdpdeck/issues"
   },
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:e2e": "node evals/run_e2e_isolated.mjs"
   }
 }

@@ -129,7 +129,8 @@ function makeTempSetup(port) {
     JSON.stringify({ port, allowedExtensionIds: [EXT_ID], version: "0.1.0", tokenFile: "./token" })
   );
   const logDir = path.join(dir, "logs");
-  return { dir, token, configPath, logDir };
+  const recordingsDir = path.join(dir, "recordings");
+  return { dir, token, configPath, logDir, recordingsDir };
 }
 
 async function waitForPortListening(port, timeoutMs = 4000) {
@@ -149,12 +150,14 @@ async function waitForPortListening(port, timeoutMs = 4000) {
 describe("bridge.test.mjs — MCP stdio, auth, cancel, peer failover, heartbeat", () => {
   it("handles MCP initialize, tools/list, JSON-RPC errors, auth, cancel, disconnect, and peer failover", async () => {
     const port = await getFreePort();
-    const { dir, token, configPath, logDir } = makeTempSetup(port);
+    const { dir, token, configPath, logDir, recordingsDir } = makeTempSetup(port);
     const env = {
       CDPDECK_HEARTBEAT_MS: "250",
       CDPDECK_DEAD_MS: "750",
       CDPDECK_AUTH_TIMEOUT_MS: "400",
-      CDPDECK_LOG_DIR: logDir
+      CDPDECK_LOG_DIR: logDir,
+      CDPDECK_RECORDINGS_DIR: recordingsDir,
+      CDPDECK_FFMPEG_PATH: ""
     };
 
     const leader = spawnMcpServer({ configPath, envOverrides: env });
@@ -168,7 +171,7 @@ describe("bridge.test.mjs — MCP stdio, auth, cancel, peer failover, heartbeat"
       const initRes = await leader.call("initialize", { protocolVersion: "2025-03-26" });
       assert.equal(initRes.result.protocolVersion, "2025-03-26");
       const listRes = await leader.call("tools/list", {});
-      assert.equal(listRes.result.tools.length, 8);
+      assert.equal(listRes.result.tools.length, 9);
 
       leader.sendRaw("{not json");
       const parseErr = await leader.nextUntagged();
@@ -227,17 +230,38 @@ describe("bridge.test.mjs — MCP stdio, auth, cancel, peer failover, heartbeat"
 
       // 4. Connect valid fake extension (mutual HMAC auth), then verify forged Origin without valid proof -> 4001 and protocol:1 -> 4002
       const cancelled = [];
+      const ackedFrames = [];
+      let activeRecId = null;
       let holdResolve = null;
       fakeExt = await connectFakeExtension({
         port,
         extensionId: EXT_ID,
         token,
         onCancel: (id) => cancelled.push(id),
+        onMessage: (msg) => {
+          if (msg.type === "screencast_frame_ack") {
+            ackedFrames.push(msg);
+          }
+        },
         onRequest: async (method, params) => {
           if (method === "wait_for" && params.text === "hold") {
             return new Promise((res) => {
               holdResolve = res;
             });
+          }
+          if (method === "record_start") {
+            activeRecId = params.recordingId;
+            return {
+              recordingId: params.recordingId,
+              tabId: 99,
+              sessionId: params.sessionId,
+              url: "https://example.com/",
+              title: "Example",
+              startedAt: Date.now()
+            };
+          }
+          if (method === "record_stop") {
+            return { stopped: true, tabId: 99, recordingId: activeRecId };
           }
           if (method === "snapshot") {
             const err = new Error("stale");
@@ -347,6 +371,76 @@ describe("bridge.test.mjs — MCP stdio, auth, cancel, peer failover, heartbeat"
       assert.equal(uploadPeerBody.ok, true);
       assert.equal(uploadPeerBody.fileCount, 1);
       assert.equal(uploadPeerBody.files[0].name, "report.csv");
+
+      // 6c. End-to-end record: start via Leader, stream screencast_frame, check ack & status, stop via Peer
+      const recStartRes = await leader.call("tools/call", {
+        name: "record",
+        arguments: { action: "start", sessionId: "rec-sess", format: "frames", filename: "e2e_clip" }
+      });
+      assert.equal(recStartRes.result.isError, undefined);
+      const recStartBody = JSON.parse(recStartRes.result.content[0].text);
+      assert.equal(recStartBody.ok, true);
+      assert.equal(recStartBody.tabId, 99);
+
+      const sampleJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]).toString(
+        "base64"
+      );
+      fakeExt.client.sendJson({
+        type: "screencast_frame",
+        recordingId: recStartBody.recordingId,
+        tabId: 99,
+        cdpSessionId: "cdp-rec-1",
+        timestamp: 500.0,
+        width: 800,
+        height: 600,
+        data: sampleJpeg
+      });
+      const ackDeadline = Date.now() + 2000;
+      while (ackedFrames.length === 0 && Date.now() < ackDeadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(ackedFrames.length, 1);
+      assert.equal(ackedFrames[0].cdpSessionId, "cdp-rec-1");
+
+      const recStatusRes = await peer.call("tools/call", {
+        name: "record",
+        arguments: { action: "status", sessionId: "rec-sess" }
+      });
+      assert.equal(recStatusRes.result.isError, undefined);
+      const recStatusBody = JSON.parse(recStatusRes.result.content[0].text);
+      assert.equal(recStatusBody.recording, true);
+      assert.equal(recStatusBody.recordings[0].frameCount, 1);
+
+      const recStopRes = await peer.call("tools/call", {
+        name: "record",
+        arguments: { action: "stop", sessionId: "rec-sess" }
+      });
+      assert.equal(recStopRes.result.isError, undefined);
+      const recStopBody = JSON.parse(recStopRes.result.content[0].text);
+      assert.equal(recStopBody.ok, true);
+      assert.equal(recStopBody.format, "frames");
+      assert.equal(recStopBody.frameCount, 1);
+      assert.ok(fs.existsSync(recStopBody.playerHtmlPath));
+      assert.ok(fs.existsSync(path.join(recStopBody.outputPath, "frames", "frame-000001.jpg")));
+
+      // Orphan screencast_frame receives ack with stop: true for extension self-heal
+      const beforeOrphanLen = ackedFrames.length;
+      fakeExt.client.sendJson({
+        type: "screencast_frame",
+        recordingId: "rec_orphan_999",
+        tabId: 99,
+        cdpSessionId: "cdp-orphan",
+        timestamp: 501.0,
+        width: 800,
+        height: 600,
+        data: sampleJpeg
+      });
+      const orphanDeadline = Date.now() + 2000;
+      while (ackedFrames.length <= beforeOrphanLen && Date.now() < orphanDeadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(ackedFrames[ackedFrames.length - 1].cdpSessionId, "cdp-orphan");
+      assert.equal(ackedFrames[ackedFrames.length - 1].stop, true);
 
       // 7. Extension disconnect rejects pending request immediately (< 1s)
       const holdPromise2 = peer.call("tools/call", {

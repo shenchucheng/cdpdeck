@@ -67,6 +67,58 @@ let pausedFlag = false;
 let lastCommittedPaused = false;
 let pauseSettingGen = 0;
 let pauseRetryTimer = null;
+const activeRecordings = new Map(); // tabId -> { recordingId, sid, tabId, startedAt, frameCount, title }
+
+function updateActionBadge() {
+  if (!wsConnected) {
+    chrome.action.setBadgeText({ text: "" });
+    return;
+  }
+  if (!pausedFlag && activeRecordings.size > 0) {
+    chrome.action.setBadgeText({ text: "REC" });
+    chrome.action.setBadgeBackgroundColor({ color: "#ef4444" });
+    return;
+  }
+  chrome.action.setBadgeText({ text: "ON" });
+  chrome.action.setBadgeBackgroundColor({ color: "#10b981" });
+}
+
+async function stopTabRecording(
+  tabId,
+  { reason = "stopped", notifyLeader = true, stopCdp = true, expectedRecordingId = null } = {}
+) {
+  return locks.withLock(`rec:${tabId}`, async () => {
+    const rec = activeRecordings.get(tabId);
+    if (!rec) return null;
+    if (expectedRecordingId && rec.recordingId !== expectedRecordingId) return null;
+    activeRecordings.delete(tabId);
+    updateActionBadge();
+    if (stopCdp && attachedTabs.has(tabId)) {
+      const stopCmd = chrome.debugger.sendCommand({ tabId }, "Page.stopScreencast").catch(() => {});
+      await Promise.race([stopCmd, new Promise((r) => setTimeout(r, 500))]);
+    }
+    if (notifyLeader && ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "recording_ended",
+            recordingId: rec.recordingId,
+            tabId,
+            reason
+          })
+        );
+      } catch {
+        // ignore
+      }
+    }
+    return rec;
+  });
+}
+
+async function stopAllRecordings({ reason = "stopped", notifyLeader = true, stopCdp = true } = {}) {
+  const ids = Array.from(activeRecordings.keys());
+  await Promise.allSettled(ids.map((id) => stopTabRecording(id, { reason, notifyLeader, stopCdp })));
+}
 
 function getTrackedDebuggerTabs() {
   return Array.from(
@@ -419,6 +471,40 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (tabId == null) return;
   if (method === "Page.frameNavigated" && !params?.frame?.parentId) {
     bumpNavGen(tabId);
+    return;
+  }
+  if (method === "Page.screencastFrame") {
+    const rec = activeRecordings.get(tabId);
+    if (rec && !pausedFlag && ws && ws.readyState === WebSocket.OPEN) {
+      rec.frameCount += 1;
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "screencast_frame",
+            recordingId: rec.recordingId,
+            tabId,
+            cdpSessionId: params?.sessionId ?? null,
+            timestamp: params?.metadata?.timestamp ?? null,
+            width: params?.metadata?.deviceWidth ?? 0,
+            height: params?.metadata?.deviceHeight ?? 0,
+            data: params?.data || ""
+          })
+        );
+        return;
+      } catch {
+        // fall through to immediate ack & stop
+      }
+    }
+    void chrome.debugger
+      .sendCommand({ tabId }, "Page.screencastFrameAck", { sessionId: params?.sessionId })
+      .catch(() => {});
+    if (rec) {
+      void stopTabRecording(tabId, {
+        reason: pausedFlag ? "paused" : "disconnected",
+        notifyLeader: false,
+        stopCdp: true
+      });
+    }
     return;
   }
   if ((!attachedTabs.has(tabId) && !attachPromises.has(tabId)) || !ownership.getTab(tabId)) return;
@@ -1501,6 +1587,7 @@ async function pauseAndDetachAll(myPauseGen = pauseSettingGen) {
   if (!pausedFlag || pauseSettingGen !== myPauseGen) {
     return { ok: true, remainingAttached: [], errors: [], superseded: true };
   }
+  await stopAllRecordings({ reason: "paused", notifyLeader: true, stopCdp: true });
   const ids = getTrackedDebuggerTabs();
   focusEmulatedTabs.clear();
   const failedTabs = [];
@@ -1969,6 +2056,13 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === "loading") {
     bumpNavGen(tabId);
   }
+  if (changeInfo.url && activeRecordings.has(tabId)) {
+    try {
+      assertAllowedUrl(changeInfo.url, { allowBlank: false });
+    } catch {
+      void stopTabRecording(tabId, { reason: "url_blocked", notifyLeader: true, stopCdp: true });
+    }
+  }
   if (changeInfo.status === "complete") {
     const entry = ownership.getTab(tabId);
     if (entry) {
@@ -1978,6 +2072,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  void stopTabRecording(tabId, { reason: "tab_closed", notifyLeader: true, stopCdp: false });
   cancelPendingCleanupRetry(tabId);
   attachedTabs.delete(tabId);
   tabDetachGen.delete(tabId);
@@ -2001,6 +2096,7 @@ chrome.tabGroups.onRemoved.addListener((group) => {
 
 chrome.debugger.onDetach.addListener((source) => {
   if (source.tabId != null) {
+    void stopTabRecording(source.tabId, { reason: "debugger_detached", notifyLeader: true, stopCdp: false });
     if (tabDetachGen.has(source.tabId) || attachedTabs.has(source.tabId) || attachPromises.has(source.tabId)) {
       tabDetachGen.set(source.tabId, ++globalDetachSeq);
     }
@@ -3654,6 +3750,7 @@ async function handleCommand(method, params = {}, ctx = null) {
         await assertNotPaused(ctx);
         assertContextActive(ctx);
         const entry = ownership.assertOwned(tabId, sid);
+        await stopTabRecording(tabId, { reason: "tab_closed", notifyLeader: true, stopCdp: true });
         if (entry.origin === "attached") {
           await releaseAttachedTab(tabId, ctx, { strict: true });
           return { ok: true, tabId, released: true };
@@ -3713,6 +3810,7 @@ async function handleCommand(method, params = {}, ctx = null) {
             }
             return;
           }
+          await stopTabRecording(tabId, { reason: "tab_closed", notifyLeader: true, stopCdp: true });
           if (effective.origin === "attached") {
             try {
               await releaseAttachedTab(tabId, ctx, { strict: true });
@@ -3934,6 +4032,103 @@ async function handleCommand(method, params = {}, ctx = null) {
       });
     }
 
+    case "record_start": {
+      const sid = validateSessionId(params.sessionId);
+      const recordingId = typeof params.recordingId === "string" && params.recordingId ? params.recordingId : "";
+      if (!recordingId) {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "recordingId is required.");
+      }
+      return withOwnedTab(params, { allowBlank: false, bindDocument: false, ctx }, async (tab) => {
+        return locks.withLock(`rec:${tab.id}`, async () => {
+          assertContextActive(ctx);
+          if (activeRecordings.has(tab.id)) {
+            throw new BridgeError(ERROR_CODES.ALREADY_RECORDING, `Tab ${tab.id} is already being recorded.`);
+          }
+          await ensureDebugger(tab.id, ctx);
+          assertContextActive(ctx);
+          const startGen = tabNavGen.get(tab.id) || 0;
+          if (!focusEmulatedTabs.has(tab.id)) {
+            try {
+              await cdp(tab.id, "Emulation.setFocusEmulationEnabled", { enabled: true }, ctx);
+              if (attachedTabs.has(tab.id) && (tabNavGen.get(tab.id) || 0) === startGen) {
+                focusEmulatedTabs.add(tab.id);
+              }
+            } catch {
+              // Non-fatal
+            }
+          }
+          const startedAt = Date.now();
+          activeRecordings.set(tab.id, {
+            recordingId,
+            sid,
+            tabId: tab.id,
+            startedAt,
+            frameCount: 0,
+            title: tab.title || ""
+          });
+          updateActionBadge();
+          try {
+            await cdp(
+              tab.id,
+              "Page.startScreencast",
+              {
+                format: "jpeg",
+                quality: Number(params.quality) || 75,
+                maxWidth: Number(params.maxWidth) || 1280,
+                maxHeight: Number(params.maxHeight) || 720,
+                everyNthFrame: Number(params.everyNthFrame) || 1
+              },
+              ctx
+            );
+          } catch (err) {
+            activeRecordings.delete(tab.id);
+            updateActionBadge();
+            throw err;
+          }
+          // Best-effort nudge so a static background tab emits frame #0 immediately.
+          const nudgeNonce = Math.random().toString(36).slice(2, 10);
+          void chrome.debugger
+            .sendCommand({ tabId: tab.id }, "Runtime.evaluate", {
+              expression: `(() => { const d = document.createElement('div'); d.setAttribute('data-cdpdeck-rec-nudge', ${JSON.stringify(nudgeNonce)}); d.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;pointer-events:none;background:transparent;will-change:transform;transform:translateZ(0);z-index:-2147483647'; (document.body||document.documentElement)?.appendChild(d); setTimeout(() => d.remove(), 50); return true; })()`,
+              returnByValue: true
+            })
+            .catch(() => {});
+          return {
+            recordingId,
+            tabId: tab.id,
+            sessionId: sid,
+            url: redactUrl(tab.url || ""),
+            title: tab.title || "",
+            startedAt
+          };
+        });
+      });
+    }
+
+    case "record_stop": {
+      const sid = validateSessionId(params.sessionId);
+      let targetTabId = params.tabId != null ? Number(params.tabId) : null;
+      if (targetTabId != null) {
+        ownership.assertOwned(targetTabId, sid);
+      } else {
+        for (const rec of activeRecordings.values()) {
+          if (rec.sid === sid) {
+            targetTabId = rec.tabId;
+            break;
+          }
+        }
+      }
+      if (targetTabId == null || !activeRecordings.has(targetTabId)) {
+        throw new BridgeError(ERROR_CODES.NOT_RECORDING, `No active recording on session ${sid}.`);
+      }
+      const stopped = await stopTabRecording(targetTabId, {
+        reason: "stopped",
+        notifyLeader: false,
+        stopCdp: true
+      });
+      return { stopped: true, tabId: targetTabId, recordingId: stopped?.recordingId || null };
+    }
+
     default:
       throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `Unknown bridge method: ${method}`);
   }
@@ -4138,8 +4333,7 @@ async function connectWs() {
           clearTimeout(reconnectTimer);
           reconnectTimer = null;
         }
-        chrome.action.setBadgeText({ text: "ON" });
-        chrome.action.setBadgeBackgroundColor({ color: "#10b981" });
+        updateActionBadge();
         if (pingTimer) clearInterval(pingTimer);
         pingTimer = setInterval(() => {
           if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
@@ -4165,6 +4359,30 @@ async function connectWs() {
       return;
     }
     if (msg.type === "pong") {
+      return;
+    }
+    if (msg.type === "screencast_frame_ack" && msg.tabId != null) {
+      const ackTabId = Number(msg.tabId);
+      void chrome.debugger
+        .sendCommand({ tabId: ackTabId }, "Page.screencastFrameAck", {
+          sessionId: msg.cdpSessionId
+        })
+        .catch(() => {});
+      if (msg.stop === true) {
+        void locks.withLock(`rec:${ackTabId}`, async () => {
+          const rec = activeRecordings.get(ackTabId);
+          if (rec && (!msg.recordingId || rec.recordingId === msg.recordingId)) {
+            activeRecordings.delete(ackTabId);
+            updateActionBadge();
+            if (attachedTabs.has(ackTabId)) {
+              const stopCmd = chrome.debugger.sendCommand({ tabId: ackTabId }, "Page.stopScreencast").catch(() => {});
+              await Promise.race([stopCmd, new Promise((r) => setTimeout(r, 500))]);
+            }
+          } else if (!rec && attachedTabs.has(ackTabId)) {
+            await chrome.debugger.sendCommand({ tabId: ackTabId }, "Page.stopScreencast").catch(() => {});
+          }
+        });
+      }
       return;
     }
     if (msg.type === "cancel" && msg.id != null) {
@@ -4251,7 +4469,8 @@ async function connectWs() {
       clearInterval(pingTimer);
       pingTimer = null;
     }
-    chrome.action.setBadgeText({ text: "" });
+    void stopAllRecordings({ reason: "disconnected", notifyLeader: false, stopCdp: true });
+    updateActionBadge();
     scheduleReconnect();
   };
 
@@ -4349,6 +4568,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         connected: wsConnected,
         settings,
         groups: agyGroups,
+        activeRecordings: Array.from(activeRecordings.values()).map((r) => ({ ...r })),
         remainingAttached: getTrackedDebuggerTabs()
       });
     } else if (msg.type === "POPUP_SET_SETTINGS") {
@@ -4389,6 +4609,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         let pauseResult = null;
         if (msg.patch.enabled === false) {
           pauseResult = await pauseAndDetachAll(myPauseGen);
+        }
+        if (hadEnabledPatch) {
+          updateActionBadge();
         }
         if (msg.patch.port != null) {
           const old = ws;
@@ -4561,6 +4784,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             return;
           }
           if (effectiveOrigin === "attached") {
+            await stopTabRecording(t.id, { reason: "tab_closed", notifyLeader: true, stopCdp: true });
             try {
               await releaseAttachedTab(t.id, null, {
                 forceUngroup: true,
@@ -4572,6 +4796,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             }
             return;
           }
+          await stopTabRecording(t.id, { reason: "tab_closed", notifyLeader: true, stopCdp: true });
           try {
             await runCtxStorage(chrome.tabs.remove(t.id), null, "popup_tab_remove", 2000);
           } catch (err) {
@@ -4622,6 +4847,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         await chrome.windows.update(msg.windowId, { focused: true });
       }
       sendResponse({ ok: true });
+    } else if (msg.type === "POPUP_STOP_RECORDING") {
+      const tabId = Number(msg.tabId);
+      const rec = await stopTabRecording(tabId, {
+        reason: "user_stopped",
+        notifyLeader: true,
+        stopCdp: true
+      });
+      sendResponse({ ok: true, stopped: Boolean(rec) });
     }
   })();
   return true;

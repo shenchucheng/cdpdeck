@@ -4,6 +4,8 @@ export const SUPPORTED_MCP_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const SCROLL_DIRS = new Set(["up", "down", "left", "right"]);
 const LOG_TYPES = new Set(["all", "console", "network"]);
+const RECORD_FORMATS = new Set(["mp4", "webm", "gif", "frames"]);
+const FILENAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 export function negotiateProtocolVersion(clientVersion) {
   if (typeof clientVersion === "string" && SUPPORTED_MCP_VERSIONS.includes(clientVersion)) {
@@ -215,6 +217,63 @@ export const TOOLS = [
       },
       required: ["sessionId", "expression"]
     }
+  },
+  {
+    name: "record",
+    description:
+      "Record a background tab's visual viewport via CDP Page.startScreencast (video only, no audio). Actions: start (begin capturing frames), stop (finish and save MP4/WebM/GIF or offline HTML frame player), status (check active recording state).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["start", "stop", "status"],
+          description: "Recording operation to perform."
+        },
+        sessionId: { type: "string", description: "Full conversation ID." },
+        tabId: { type: "integer", minimum: 1, description: "Target tabId (optional if session has a tab)." },
+        format: {
+          type: "string",
+          enum: ["mp4", "webm", "gif", "frames"],
+          description: "Output format for action='start' (default 'mp4'; automatically falls back to 'frames' with offline HTML player if ffmpeg is unavailable)."
+        },
+        maxWidth: {
+          type: "integer",
+          minimum: 320,
+          maximum: 1920,
+          description: "Max video frame width in pixels (default 1280, range 320-1920)."
+        },
+        maxHeight: {
+          type: "integer",
+          minimum: 240,
+          maximum: 1080,
+          description: "Max video frame height in pixels (default 720, range 240-1080)."
+        },
+        quality: {
+          type: "integer",
+          minimum: 20,
+          maximum: 100,
+          description: "JPEG screencast quality 20-100 (default 75)."
+        },
+        everyNthFrame: {
+          type: "integer",
+          minimum: 1,
+          maximum: 10,
+          description: "Capture every Nth compositor frame 1-10 (default 1)."
+        },
+        maxDurationSec: {
+          type: "integer",
+          minimum: 5,
+          maximum: 600,
+          description: "Auto-stop safety cap in seconds (default 180, range 5-600)."
+        },
+        filename: {
+          type: "string",
+          description: "Optional output base filename matching /^[A-Za-z0-9._-]{1,64}$/ without '..' (saved inside recordings/)."
+        }
+      },
+      required: ["action", "sessionId"]
+    }
   }
 ];
 
@@ -245,10 +304,17 @@ const DIRECT_TOOL_MAP = Object.freeze({
   evaluate: "evaluate"
 });
 
+const RECORD_ACTION_MAP = Object.freeze({
+  start: "record_start",
+  stop: "record_stop",
+  status: "record_status"
+});
+
 export const VALID_BRIDGE_METHODS = new Set([
   ...Object.values(TAB_ACTION_MAP),
   ...Object.values(ACT_ACTION_MAP),
-  ...Object.values(DIRECT_TOOL_MAP)
+  ...Object.values(DIRECT_TOOL_MAP),
+  ...Object.values(RECORD_ACTION_MAP)
 ]);
 
 export function resolveBridgeMethod(toolName, args) {
@@ -259,6 +325,10 @@ export function resolveBridgeMethod(toolName, args) {
   if (toolName === "act") {
     const act = args?.action;
     return typeof act === "string" && Object.hasOwn(ACT_ACTION_MAP, act) ? ACT_ACTION_MAP[act] : null;
+  }
+  if (toolName === "record") {
+    const act = args?.action;
+    return typeof act === "string" && Object.hasOwn(RECORD_ACTION_MAP, act) ? RECORD_ACTION_MAP[act] : null;
   }
   return typeof toolName === "string" && Object.hasOwn(DIRECT_TOOL_MAP, toolName)
     ? DIRECT_TOOL_MAP[toolName]
@@ -506,6 +576,44 @@ export function validateToolArgs(toolName, rawArgs) {
     return;
   }
 
+  if (toolName === "record") {
+    if (typeof args.action !== "string" || !Object.hasOwn(RECORD_ACTION_MAP, args.action)) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "Invalid record action.");
+    }
+    if (args.format !== undefined && !RECORD_FORMATS.has(args.format)) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "record format must be 'mp4', 'webm', 'gif', or 'frames'.");
+    }
+    const intBounds = [
+      ["maxWidth", 320, 1920],
+      ["maxHeight", 240, 1080],
+      ["quality", 20, 100],
+      ["everyNthFrame", 1, 10],
+      ["maxDurationSec", 5, 600]
+    ];
+    for (const [field, min, max] of intBounds) {
+      if (args[field] !== undefined) {
+        if (!Number.isInteger(args[field]) || args[field] < min || args[field] > max) {
+          throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `${field} must be an integer between ${min} and ${max}.`);
+        }
+      }
+    }
+    if (args.filename !== undefined) {
+      if (
+        typeof args.filename !== "string" ||
+        !FILENAME_RE.test(args.filename) ||
+        args.filename === "." ||
+        args.filename === ".." ||
+        args.filename.includes("..")
+      ) {
+        throw new BridgeError(
+          ERROR_CODES.INVALID_PARAMS,
+          "filename must match /^[A-Za-z0-9._-]{1,64}$/ without '..'."
+        );
+      }
+    }
+    return;
+  }
+
   throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "Unknown tool.");
 }
 
@@ -517,5 +625,6 @@ export function budgetFor(toolName, args) {
   if (toolName === "navigate") return 30000;
   if (toolName === "tab" && args?.action === "open") return 20000;
   if (toolName === "screenshot") return 20000;
+  if (toolName === "record" && args?.action === "stop") return 60000;
   return 15000;
 }

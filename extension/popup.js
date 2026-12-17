@@ -55,6 +55,55 @@ async function refresh() {
     }
   }
 
+  const recCard = document.getElementById("recordingCard");
+  const recList = document.getElementById("recordingList");
+  if (recCard && recList) {
+    while (recList.firstChild) recList.removeChild(recList.firstChild);
+    const recs = Array.isArray(state.activeRecordings) ? state.activeRecordings : [];
+    if (recs.length === 0) {
+      recCard.style.display = "none";
+    } else {
+      recCard.style.display = "block";
+      for (const r of recs) {
+        const row = document.createElement("div");
+        row.className = "group-item";
+
+        const left = document.createElement("div");
+        left.className = "group-left";
+
+        const dot = document.createElement("span");
+        dot.className = "rec-dot";
+
+        const title = document.createElement("span");
+        title.className = "group-name";
+        title.textContent = r.title || `Tab #${r.tabId}`;
+
+        const meta = document.createElement("span");
+        meta.className = "group-count";
+        const elapsedSec = Math.max(0, Math.round((Date.now() - (r.startedAt || Date.now())) / 1000));
+        meta.textContent = `${r.frameCount || 0}帧 · ${elapsedSec}s`;
+
+        left.append(dot, title, meta);
+
+        const btnStop = document.createElement("button");
+        btnStop.className = "btn btn-danger";
+        btnStop.textContent = "停止录屏";
+        btnStop.onclick = async () => {
+          btnStop.disabled = true;
+          try {
+            await chrome.runtime.sendMessage({ type: "POPUP_STOP_RECORDING", tabId: r.tabId });
+          } catch {
+            // ignore
+          }
+          void refresh();
+        };
+
+        row.append(left, btnStop);
+        recList.appendChild(row);
+      }
+    }
+  }
+
   const list = document.getElementById("groupList");
   while (list.firstChild) list.removeChild(list.firstChild);
 

@@ -75,6 +75,7 @@ export function loadServerConfig({ serverDir }) {
   const deadMs = Math.max(heartbeatMs + 50, Number(process.env.CDPDECK_DEAD_MS || 35000));
   const authTimeoutMs = Math.max(50, Number(process.env.CDPDECK_AUTH_TIMEOUT_MS || 5000));
   const logDir = process.env.CDPDECK_LOG_DIR || path.resolve(serverDir, "..", "logs");
+  const recordingsDir = process.env.CDPDECK_RECORDINGS_DIR || path.resolve(serverDir, "..", "recordings");
 
   return {
     configPath,
@@ -87,7 +88,8 @@ export function loadServerConfig({ serverDir }) {
     heartbeatMs,
     deadMs,
     authTimeoutMs,
-    logDir
+    logDir,
+    recordingsDir
   };
 }
 

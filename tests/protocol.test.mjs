@@ -9,8 +9,9 @@ import {
 import { ERROR_CODES } from "../server/errors.mjs";
 
 describe("protocol.mjs validation, negotiation, and budgets", () => {
-  it("exposes 8 tools", () => {
-    assert.equal(TOOLS.length, 8);
+  it("exposes 9 tools", () => {
+    assert.equal(TOOLS.length, 9);
+    assert.ok(TOOLS.some((t) => t.name === "record"));
   });
 
   it("negotiates MCP protocol version", () => {
@@ -112,11 +113,41 @@ describe("protocol.mjs validation, negotiation, and budgets", () => {
     assert.throws(() => validateToolArgs("screenshot", { sessionId: "s1", fullPage: "yes" }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
   });
 
+  it("validates record parameters and bounds", () => {
+    validateToolArgs("record", { action: "start", sessionId: "s1" });
+    validateToolArgs("record", {
+      action: "start",
+      sessionId: "s1",
+      format: "frames",
+      maxWidth: 1280,
+      maxHeight: 720,
+      quality: 80,
+      everyNthFrame: 2,
+      maxDurationSec: 60,
+      filename: "demo_run-1"
+    });
+    validateToolArgs("record", { action: "stop", sessionId: "s1" });
+    validateToolArgs("record", { action: "status", sessionId: "s1" });
+
+    assert.throws(() => validateToolArgs("record", { action: "pause", sessionId: "s1" }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
+    assert.throws(() => validateToolArgs("record", { action: "start", sessionId: "s1", format: "avi" }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
+    assert.throws(() => validateToolArgs("record", { action: "start", sessionId: "s1", maxWidth: 100 }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
+    assert.throws(() => validateToolArgs("record", { action: "start", sessionId: "s1", maxHeight: 2000 }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
+    assert.throws(() => validateToolArgs("record", { action: "start", sessionId: "s1", quality: 10 }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
+    assert.throws(() => validateToolArgs("record", { action: "start", sessionId: "s1", everyNthFrame: 12 }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
+    assert.throws(() => validateToolArgs("record", { action: "start", sessionId: "s1", maxDurationSec: 1 }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
+    assert.throws(() => validateToolArgs("record", { action: "start", sessionId: "s1", filename: "../evil" }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
+    assert.throws(() => validateToolArgs("record", { action: "start", sessionId: "s1", filename: "a..b" }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
+    assert.throws(() => validateToolArgs("record", { action: "start", sessionId: "s1", filename: "dir/file" }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
+  });
+
   it("computes budgets with inner < outer guarantees", () => {
     assert.equal(budgetFor("wait_for", { timeoutMs: 25000 }), 30000);
     assert.equal(budgetFor("navigate", {}), 30000);
     assert.equal(budgetFor("tab", { action: "open" }), 20000);
     assert.equal(budgetFor("screenshot", {}), 20000);
+    assert.equal(budgetFor("record", { action: "stop" }), 60000);
+    assert.equal(budgetFor("record", { action: "start" }), 15000);
     assert.equal(budgetFor("snapshot", {}), 15000);
   });
 });

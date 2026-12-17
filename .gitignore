@@ -6,6 +6,7 @@ token
 .install.lock
 *.log
 logs/
+recordings/
 
 # Dependencies & OS/editor artifacts
 node_modules/

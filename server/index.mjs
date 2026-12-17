@@ -25,10 +25,17 @@ import {
   resolveBridgeMethod,
   validateToolArgs
 } from "./protocol.mjs";
+import { createRecorder } from "./recorder.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const cfg = loadServerConfig({ serverDir: __dirname });
 const logger = createLogger({ logDir: cfg.logDir });
+
+const recorder = createRecorder({
+  recordingsDir: cfg.recordingsDir,
+  logger,
+  onAutoStop: (recordingId, tabId, reason) => stopRecordingFromLeader(recordingId, tabId, reason)
+});
 
 const MAX_IN_FLIGHT_PER_CONN = 32;
 const MAX_WS_PAYLOAD_BYTES = 15 * 1024 * 1024;
@@ -102,6 +109,9 @@ function sendToExtensionLocal(method, params, { bridgeId, outerTimeoutMs, extens
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
+      if (!targetConn.closed && extensionConn === targetConn) {
+        targetConn.sendText(JSON.stringify({ type: "cancel", id }));
+      }
       reject(new BridgeError(ERROR_CODES.TIMEOUT, `Timed out waiting for Chrome extension (${method})`));
     }, outerTimeoutMs);
     pending.set(id, { resolve, reject, timer, conn: targetConn });
@@ -112,6 +122,116 @@ function sendToExtensionLocal(method, params, { bridgeId, outerTimeoutMs, extens
       reject(new BridgeError(ERROR_CODES.EXTENSION_DISCONNECTED, "Failed to send request to extension."));
     }
   });
+}
+
+async function stopExtensionRecordingBestEffort(sessionId, tabId, { bridgePrefix = "recstop", maxAttempts = 2 } = {}) {
+  if (!extensionConn || extensionConn.closed) return null;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (!extensionConn || extensionConn.closed) return null;
+    try {
+      await sendToExtensionLocal(
+        "record_stop",
+        { sessionId, ...(tabId != null ? { tabId } : {}) },
+        {
+          bridgeId: `${bridgePrefix}-ext-${attempt}-${reqSeq++}`,
+          outerTimeoutMs: 3000,
+          extensionDeadline: Date.now() + 2500
+        }
+      );
+      return null;
+    } catch (err) {
+      if (err instanceof BridgeError && err.code === ERROR_CODES.NOT_RECORDING) {
+        return null;
+      }
+      lastErr = err;
+    }
+  }
+  return lastErr ? String(lastErr.message || lastErr) : "Failed to stop extension recording";
+}
+
+async function stopRecordingFromLeader(recordingId, tabId, reason) {
+  const activeEntry = recorder.getStatus({}).recordings.find((r) => r.recordingId === recordingId);
+  if (activeEntry) {
+    await stopExtensionRecordingBestEffort(activeEntry.sessionId, tabId, {
+      bridgePrefix: "recautostop",
+      maxAttempts: 2
+    });
+  }
+  await recorder.finalizeSession(recordingId, { reason });
+}
+
+async function executeBridgeMethodOnLeader(method, params, opts) {
+  if (method === "record_start") {
+    const session = recorder.prepareSession(params || {});
+    let extRes;
+    try {
+      extRes = await sendToExtensionLocal(
+        "record_start",
+        { ...(params || {}), recordingId: session.recordingId },
+        opts
+      );
+    } catch (err) {
+      await recorder.discardSession(session.recordingId);
+      throw err;
+    }
+    try {
+      recorder.activateSession(session.recordingId, {
+        tabId: extRes.tabId,
+        url: extRes.url || "",
+        title: extRes.title || "",
+        startedAt: extRes.startedAt || Date.now()
+      });
+    } catch (err) {
+      await stopExtensionRecordingBestEffort(params.sessionId, extRes.tabId, {
+        bridgePrefix: "recrollback",
+        maxAttempts: 1
+      });
+      await recorder.discardSession(session.recordingId);
+      throw err;
+    }
+    return {
+      ok: true,
+      recordingId: session.recordingId,
+      sessionId: params.sessionId,
+      tabId: extRes.tabId,
+      format: session.format,
+      maxDurationSec: session.maxDurationSec,
+      startedAt: extRes.startedAt || Date.now(),
+      url: extRes.url || "",
+      title: extRes.title || ""
+    };
+  }
+
+  if (method === "record_stop") {
+    const activeSess = recorder.findActiveForSession(params?.sessionId, params?.tabId);
+    if (!activeSess) {
+      const recent = recorder.consumeRecentFinalized(params?.sessionId, params?.tabId);
+      if (recent) return recent;
+      throw new BridgeError(
+        ERROR_CODES.NOT_RECORDING,
+        `No active recording found for session ${safeStr(params?.sessionId)}.`
+      );
+    }
+    const stopWarning = await stopExtensionRecordingBestEffort(params.sessionId, activeSess.tabId, {
+      bridgePrefix: opts.bridgeId || "recstop",
+      maxAttempts: 2
+    });
+    const finalRes = await recorder.finalizeSession(activeSess.recordingId, {
+      reason: "stopped",
+      cacheRecent: false
+    });
+    if (!finalRes) {
+      throw new BridgeError(ERROR_CODES.NOT_RECORDING, "Recording already finalized.");
+    }
+    return stopWarning ? { ...finalRes, extensionStopWarning: stopWarning } : finalRes;
+  }
+
+  if (method === "record_status") {
+    return recorder.getStatus({ sessionId: params?.sessionId, tabId: params?.tabId });
+  }
+
+  return sendToExtensionLocal(method, params, opts);
 }
 
 function sendViaPeer(method, params, { bridgeId, outerTimeoutMs, extensionDeadline }) {
@@ -148,6 +268,13 @@ function sendViaPeer(method, params, { bridgeId, outerTimeoutMs, extensionDeadli
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
+      if (ws.readyState === WebSocket.OPEN && peerReady) {
+        try {
+          ws.send(JSON.stringify({ type: "cancel", id }));
+        } catch {
+          // ignore
+        }
+      }
       reject(new BridgeError(ERROR_CODES.TIMEOUT, `Timed out waiting for peer bridge (${method})`));
     }, outerTimeoutMs);
     pending.set(id, { resolve, reject, timer, conn: ws });
@@ -442,7 +569,7 @@ async function startTransport() {
         );
 
         if (conn.path === "/extension") {
-          conn.on("message", (raw) => {
+          conn.on("message", async (raw) => {
             try {
               let msg;
               try {
@@ -510,6 +637,31 @@ async function startTransport() {
               if (msg.type === "pong" || msg.type === "hello") {
                 return;
               }
+              if (msg.type === "screencast_frame") {
+                const ackRes = await recorder.handleFrame(msg);
+                const shouldStopExt = Boolean(ackRes?.orphan || ackRes?.stopReason);
+                if (!conn.closed && extensionConn === conn) {
+                  conn.sendText(
+                    JSON.stringify({
+                      type: "screencast_frame_ack",
+                      recordingId: msg.recordingId,
+                      tabId: msg.tabId,
+                      cdpSessionId: msg.cdpSessionId ?? null,
+                      ...(shouldStopExt ? { stop: true } : {})
+                    })
+                  );
+                }
+                if (ackRes?.stopReason) {
+                  void stopRecordingFromLeader(msg.recordingId, msg.tabId, ackRes.stopReason);
+                }
+                return;
+              }
+              if (msg.type === "recording_ended") {
+                if (typeof msg.recordingId === "string" && msg.recordingId) {
+                  void recorder.finalizeSession(msg.recordingId, { reason: safeStr(msg.reason) || "ended" });
+                }
+                return;
+              }
               if (msg.type === "response" && pending.has(msg.id)) {
                 const entry = pending.get(msg.id);
                 if (entry.conn === conn) {
@@ -538,6 +690,7 @@ async function startTransport() {
             if (extensionConn === conn) {
               extensionConn = null;
               logger.info("Chrome extension disconnected.");
+              void recorder.handleExtensionDisconnect();
             }
           });
         } else if (conn.path === "/peer") {
@@ -636,13 +789,13 @@ async function startTransport() {
                 msg.params && typeof msg.params === "object" ? msg.params.__deadline : undefined;
               const deadline = typeof rawDeadline === "number" ? rawDeadline : NaN;
               const remaining = Number.isFinite(deadline)
-                ? Math.max(1000, Math.min(35000, deadline - Date.now()))
+                ? Math.max(1000, Math.min(65000, deadline - Date.now()))
                 : 15000;
 
               conn.inFlight += 1;
               peerForwardedIds.set(peerReqKey, leaderBridgeId);
               try {
-                const result = await sendToExtensionLocal(msg.method, msg.params || {}, {
+                const result = await executeBridgeMethodOnLeader(msg.method, msg.params || {}, {
                   bridgeId: leaderBridgeId,
                   outerTimeoutMs: remaining + 3000,
                   extensionDeadline: Number.isFinite(deadline) ? deadline : Date.now() + remaining
@@ -867,7 +1020,7 @@ async function handleRpc(req) {
       }
 
       const result = isLeader
-        ? await sendToExtensionLocal(bridgeMethod, args, {
+        ? await executeBridgeMethodOnLeader(bridgeMethod, args, {
             bridgeId,
             outerTimeoutMs: leaderTimeout,
             extensionDeadline
