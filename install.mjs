@@ -462,7 +462,23 @@ async function installNative(opts) {
   const binLive = path.join(targetDir, "bin");
   const extOld = path.join(targetDir, "extension.old");
   const srvOld = path.join(targetDir, "server.old");
-  const binOld = path.join(targetDir, "bin.old");
+  const defaultBinOld = path.join(targetDir, "bin.old");
+  if (fs.existsSync(binLive)) {
+    for (const entry of fs.readdirSync(targetDir)) {
+      if (entry === "bin.old" || entry.startsWith("bin.old.")) {
+        try {
+          fs.rmSync(path.join(targetDir, entry), { recursive: true, force: true });
+        } catch {
+          // still locked by an active Windows process (e.g. MCP client)
+        }
+      }
+    }
+  } else if (fs.existsSync(defaultBinOld)) {
+    fs.renameSync(defaultBinOld, binLive);
+  }
+  const binOld = fs.existsSync(defaultBinOld)
+    ? path.join(targetDir, `bin.old.${Date.now()}-${process.pid}`)
+    : defaultBinOld;
   const exeName = platformName === "windows" ? "cdpdeck.exe" : "cdpdeck";
   let movedExt = false;
   let movedSrv = false;
@@ -501,8 +517,7 @@ async function installNative(opts) {
     // Recover interrupted .old backups
     for (const [live, old] of [
       [extLive, extOld],
-      [srvLive, srvOld],
-      [binLive, binOld]
+      [srvLive, srvOld]
     ]) {
       if (fs.existsSync(old)) {
         if (!fs.existsSync(live)) fs.renameSync(old, live);
@@ -551,7 +566,11 @@ async function installNative(opts) {
 
     fs.rmSync(extOld, { recursive: true, force: true });
     fs.rmSync(srvOld, { recursive: true, force: true });
-    fs.rmSync(binOld, { recursive: true, force: true });
+    try {
+      fs.rmSync(binOld, { recursive: true, force: true });
+    } catch {
+      // deferred cleanup on Windows if an active MCP client still holds old binary
+    }
     fs.rmSync(stageDir, { recursive: true, force: true });
 
     let cliInfo = null;

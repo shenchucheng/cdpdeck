@@ -249,13 +249,19 @@ if [[ -d "${WSL_TARGET}/server.old" ]]; then
     exit 1
   fi
 fi
-if [[ -d "${WSL_TARGET}/bin.old" ]]; then
-  if [[ ! -d "${WSL_TARGET}/bin" ]]; then
-    mv "${WSL_TARGET}/bin.old" "${WSL_TARGET}/bin"
-  else
-    echo "Error: Both ${WSL_TARGET}/bin and ${WSL_TARGET}/bin.old exist from an interrupted rollback. Inspect and resolve manually before reinstalling." >&2
-    exit 1
-  fi
+if [[ -d "${WSL_TARGET}/bin" ]]; then
+  for old_bin in "${WSL_TARGET}"/bin.old*; do
+    if [[ -e "${old_bin}" ]]; then
+      rm -rf "${old_bin}" 2>/dev/null || true
+    fi
+  done
+elif [[ -d "${WSL_TARGET}/bin.old" ]]; then
+  mv "${WSL_TARGET}/bin.old" "${WSL_TARGET}/bin"
+fi
+
+BIN_BACKUP_NAME="bin.old"
+if [[ -e "${WSL_TARGET}/${BIN_BACKUP_NAME}" ]]; then
+  BIN_BACKUP_NAME="bin.old.$(date +%s)-$$"
 fi
 
 moved_ext=0
@@ -270,12 +276,13 @@ rollback_one() {
   local name="$1"
   local moved="$2"
   local placed="$3"
+  local backup_name="${4:-${name}.old}"
   local live="${WSL_TARGET}/${name}"
-  local old="${WSL_TARGET}/${name}.old"
+  local old="${WSL_TARGET}/${backup_name}"
 
   if (( moved == 1 )); then
     if [[ ! -d "${old}" ]]; then
-      rb_errors+=("missing or non-directory backup ${name}.old (preserved current ${name})")
+      rb_errors+=("missing or non-directory backup ${backup_name} (preserved current ${name})")
       return 1
     fi
     if (( placed == 1 )); then
@@ -285,11 +292,11 @@ rollback_one() {
       fi
     fi
     if [[ -e "${live}" ]]; then
-      rb_errors+=("restore ${name}.old (target still exists)")
+      rb_errors+=("restore ${backup_name} (target still exists)")
       return 1
     fi
     if ! mv -T "${old}" "${live}"; then
-      rb_errors+=("restore ${name}.old")
+      rb_errors+=("restore ${backup_name}")
       return 1
     fi
   elif (( placed == 1 )); then
@@ -305,7 +312,7 @@ rollback_swap() {
   rb_errors=()
   rollback_one extension "${moved_ext}" "${placed_ext}" || true
   rollback_one server "${moved_srv}" "${placed_srv}" || true
-  rollback_one bin "${moved_bin}" "${placed_bin}" || true
+  rollback_one bin "${moved_bin}" "${placed_bin}" "${BIN_BACKUP_NAME}" || true
   if (( ${#rb_errors[@]} > 0 )); then
     return 1
   fi
@@ -337,7 +344,7 @@ if (( swap_failed == 0 )) && [[ -d "${WSL_TARGET}/server" ]]; then
   mv -T "${WSL_TARGET}/server" "${WSL_TARGET}/server.old" && moved_srv=1 || swap_failed=1
 fi
 if (( swap_failed == 0 && has_stage_bin == 1 )) && [[ -d "${WSL_TARGET}/bin" ]]; then
-  mv -T "${WSL_TARGET}/bin" "${WSL_TARGET}/bin.old" && moved_bin=1 || swap_failed=1
+  mv -T "${WSL_TARGET}/bin" "${WSL_TARGET}/${BIN_BACKUP_NAME}" && moved_bin=1 || swap_failed=1
 fi
 if (( swap_failed == 0 )); then
   mv -T "${STAGE_DIR}/extension" "${WSL_TARGET}/extension" && placed_ext=1 || swap_failed=1
@@ -406,7 +413,13 @@ if (( swap_failed == 1 )); then
   fi
   exit 1
 fi
-rm -rf "${WSL_TARGET}/extension.old" "${WSL_TARGET}/server.old" "${WSL_TARGET}/bin.old"
+rm -rf "${WSL_TARGET}/extension.old" "${WSL_TARGET}/server.old"
+for old_bin in "${WSL_TARGET}"/bin.old*; do
+  if [[ -e "${old_bin}" ]]; then
+    rm -rf "${old_bin}" 2>/dev/null || \
+      echo "Note: Deferred cleanup of $(basename "${old_bin}") (still mapped by an active process such as MCP client); it will be cleaned automatically on next install." >&2
+  fi
+done
 
 if [[ "${EFFECTIVE_RUNTIME}" == "rust" ]]; then
   echo "Installed CDPDeck v${PLUGIN_VERSION} (rust runtime)!"
