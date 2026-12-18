@@ -159,15 +159,17 @@ fn assert_inside_dir(base_dir: &Path, candidate: &Path) -> Result<PathBuf, Bridg
     // candidate may not exist yet, inspect parent + file_name
     let parent = candidate.parent().unwrap_or(base_dir);
     let resolved_parent = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let rel_no_parent = candidate
+        .strip_prefix(base_dir)
+        .map(|rel| rel.components().all(|c| !matches!(c, Component::ParentDir)))
+        .unwrap_or(false);
     let rel_ok = resolved_parent == resolved_base
+        && rel_no_parent
         && candidate
             .file_name()
             .and_then(|n| n.to_str())
             .map(|n| !n.is_empty() && n != "." && n != ".." && !n.contains(".."))
-            .unwrap_or(false)
-        && candidate
-            .components()
-            .all(|c| !matches!(c, Component::ParentDir));
+            .unwrap_or(false);
     if !rel_ok {
         return Err(BridgeError::new(
             ErrorCode::INVALID_PARAMS,
@@ -1293,5 +1295,31 @@ mod tests {
         ];
         let durs = compute_frame_durations(&frames);
         assert_eq!(durs, vec![0.033, 5.0, 0.25]);
+    }
+
+    #[test]
+    fn allows_recordings_dir_with_parent_segments() {
+        let root = std::env::temp_dir().join(format!("cdpdeck-rs-dotdot-{}", now_ms()));
+        let rec_dir = root.join("sub").join("..").join("recordings");
+        let rec = RecorderManager::new(&rec_dir, Some(None), None, None);
+        let sess = rec
+            .prepare_session(&json!({ "sessionId": "s1", "format": "frames", "filename": "dotdot_ok" }))
+            .unwrap();
+        rec.activate_session(&sess.recording_id, 77, "https://example.com", "Demo", 1000)
+            .unwrap();
+        let fake_jpg = B64.encode([0xffu8, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+        rec.handle_frame(&json!({
+            "recordingId": sess.recording_id,
+            "tabId": 77,
+            "timestamp": 100.0,
+            "width": 100,
+            "height": 100,
+            "data": fake_jpg
+        }));
+        let res = rec.finalize_session(&sess.recording_id, "stopped", true).unwrap().unwrap();
+        assert_eq!(res["ok"], Value::Bool(true));
+        assert_eq!(res["frameCount"], Value::from(1));
+        assert!(assert_inside_dir(&rec_dir, &rec_dir.join("../evil")).is_err());
+        let _ = fs::remove_dir_all(&root);
     }
 }

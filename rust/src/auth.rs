@@ -5,7 +5,43 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+pub fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut prefix_or_root: Vec<Component<'_>> = Vec::new();
+    let mut stack: Vec<Component<'_>> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(_) | Component::RootDir => {
+                prefix_or_root.push(comp);
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if let Some(last) = stack.last() {
+                    if matches!(last, Component::Normal(_)) {
+                        stack.pop();
+                        continue;
+                    }
+                }
+                if prefix_or_root.is_empty() {
+                    stack.push(comp);
+                }
+            }
+            Component::Normal(_) => {
+                stack.push(comp);
+            }
+        }
+    }
+    let mut out = PathBuf::new();
+    for c in prefix_or_root.into_iter().chain(stack) {
+        out.push(c.as_os_str());
+    }
+    if out.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        out
+    }
+}
 
 pub const BRIDGE_PROTOCOL_VERSION: u64 = 2;
 
@@ -117,10 +153,10 @@ fn find_default_config_path() -> PathBuf {
 
 impl ServerConfig {
     pub fn load(config_override: Option<&Path>) -> Result<Self, String> {
-        let config_path = match config_override {
+        let config_path = normalize_lexical(&match config_override {
             Some(p) => p.to_path_buf(),
             None => find_default_config_path(),
-        };
+        });
 
         let parsed: RawConfigFile = if config_path.exists() {
             let text = fs::read_to_string(&config_path)
@@ -131,11 +167,12 @@ impl ServerConfig {
             RawConfigFile::default()
         };
 
-        let config_dir = config_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."));
+        let config_dir = normalize_lexical(
+            config_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new(".")),
+        );
 
         let port_env = env::var("CDPDECK_PORT")
             .ok()
@@ -154,10 +191,10 @@ impl ServerConfig {
             .filter(|s| !s.is_empty())
             .collect();
 
-        let token_file = match parsed.token_file {
+        let token_file = normalize_lexical(&match parsed.token_file {
             Some(tf) if !tf.trim().is_empty() => config_dir.join(tf),
             _ => config_dir.join("..").join("token"),
-        };
+        });
 
         let version = parsed
             .version
@@ -190,17 +227,21 @@ impl ServerConfig {
             .unwrap_or(5_000)
             .max(50);
 
-        let base_parent = config_dir.join("..");
-        let log_dir = env::var("CDPDECK_LOG_DIR")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| base_parent.join("logs"));
-        let recordings_dir = env::var("CDPDECK_RECORDINGS_DIR")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| base_parent.join("recordings"));
+        let base_parent = normalize_lexical(&config_dir.join(".."));
+        let log_dir = normalize_lexical(
+            &env::var("CDPDECK_LOG_DIR")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| base_parent.join("logs")),
+        );
+        let recordings_dir = normalize_lexical(
+            &env::var("CDPDECK_RECORDINGS_DIR")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| base_parent.join("recordings")),
+        );
 
         Ok(Self {
             config_path,
@@ -337,5 +378,17 @@ mod tests {
         assert_eq!(p1.len(), 64);
         assert!(verify_hmac_proof(&p1, &p2));
         assert!(!verify_hmac_proof(&p1, &"0".repeat(64)));
+    }
+
+    #[test]
+    fn normalizes_lexical_parent_segments() {
+        assert_eq!(
+            normalize_lexical(Path::new("/a/b/bin/../server/../recordings")),
+            PathBuf::from("/a/b/recordings")
+        );
+        assert_eq!(
+            normalize_lexical(Path::new("./server/./../recordings")),
+            PathBuf::from("recordings")
+        );
     }
 }
