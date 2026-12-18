@@ -10,5 +10,7 @@ recordings/
 
 # Dependencies & OS/editor artifacts
 node_modules/
+rust/target/
+bin/
 .DS_Store
 Thumbs.db

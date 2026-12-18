@@ -22,6 +22,29 @@ if [[ ! "${PORT}" =~ ^[0-9]+$ ]] || (( PORT < 1024 || PORT > 65535 )); then
   exit 1
 fi
 
+RUNTIME_MODE="${CDPDECK_RUNTIME:-auto}"
+if [[ "${RUNTIME_MODE}" != "auto" && "${RUNTIME_MODE}" != "rust" && "${RUNTIME_MODE}" != "node" ]]; then
+  echo "Error: Invalid CDPDECK_RUNTIME '${RUNTIME_MODE}' (expected auto|rust|node)." >&2
+  exit 1
+fi
+
+BIN_EXE_SRC="${SCRIPT_DIR}/bin/cdpdeck.exe"
+if [[ "${RUNTIME_MODE}" == "rust" ]]; then
+  if [[ ! -f "${BIN_EXE_SRC}" ]]; then
+    echo "Error: CDPDECK_RUNTIME=rust requested, but ${BIN_EXE_SRC} is missing. Run 'npm run build:rust' first." >&2
+    exit 1
+  fi
+  EFFECTIVE_RUNTIME="rust"
+elif [[ "${RUNTIME_MODE}" == "auto" ]]; then
+  if [[ -f "${BIN_EXE_SRC}" ]]; then
+    EFFECTIVE_RUNTIME="rust"
+  else
+    EFFECTIVE_RUNTIME="node"
+  fi
+else
+  EFFECTIVE_RUNTIME="node"
+fi
+
 WIN_NODE="${CDPDECK_NODE:-/mnt/c/Program Files/nodejs/node.exe}"
 
 if ! command -v wslpath >/dev/null 2>&1; then
@@ -41,17 +64,20 @@ if [[ -z "${WIN_PROFILE}" || "${WIN_PROFILE}" == "%USERPROFILE%" ]]; then
   exit 1
 fi
 
-if [[ ! -x "${WIN_NODE}" ]]; then
-  echo "Error: Windows Node.js not found at '${WIN_NODE}'. Set CDPDECK_NODE to override." >&2
-  exit 1
-fi
+WIN_NODE_VER=""
+if [[ "${EFFECTIVE_RUNTIME}" == "node" ]]; then
+  if [[ ! -x "${WIN_NODE}" ]]; then
+    echo "Error: Windows Node.js not found at '${WIN_NODE}'. Set CDPDECK_NODE to override." >&2
+    exit 1
+  fi
 
-WIN_NODE_VER="$("${WIN_NODE}" -v < /dev/null 2>/dev/null | tr -d '\r\n')"
-WIN_NODE_MAJOR="${WIN_NODE_VER#v}"
-WIN_NODE_MAJOR="${WIN_NODE_MAJOR%%.*}"
-if [[ -z "${WIN_NODE_MAJOR}" ]] || (( WIN_NODE_MAJOR < 22 )); then
-  echo "Error: Windows Node.js >= 22 is required (found '${WIN_NODE_VER}')." >&2
-  exit 1
+  WIN_NODE_VER="$("${WIN_NODE}" -v < /dev/null 2>/dev/null | tr -d '\r\n')"
+  WIN_NODE_MAJOR="${WIN_NODE_VER#v}"
+  WIN_NODE_MAJOR="${WIN_NODE_MAJOR%%.*}"
+  if [[ -z "${WIN_NODE_MAJOR}" ]] || (( WIN_NODE_MAJOR < 22 )); then
+    echo "Error: Windows Node.js >= 22 is required (found '${WIN_NODE_VER}')." >&2
+    exit 1
+  fi
 fi
 
 WSL_PROFILE="$(wslpath -u "${WIN_PROFILE}")"
@@ -163,9 +189,16 @@ fi
 EXT_ID="$(node "${SCRIPT_DIR}/tools/ext-id.mjs" "${SCRIPT_DIR}/extension/manifest.json")"
 PLUGIN_VERSION="$(node -e 'const fs=require("fs");console.log(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).version||"0.2.0")' "${SCRIPT_DIR}/plugin.json")"
 
-# Stage extension/ and server/ completely before replacing deployed directories
+# Stage extension/, server/, and optional bin/ completely before replacing deployed directories
 STAGE_DIR="$(mktemp -d "${WSL_TARGET}/.stage.XXXXXX")"
 cp -r "${SCRIPT_DIR}/extension" "${SCRIPT_DIR}/server" "${STAGE_DIR}/"
+has_stage_bin=0
+if [[ "${EFFECTIVE_RUNTIME}" == "rust" ]]; then
+  mkdir -p "${STAGE_DIR}/bin"
+  cp "${BIN_EXE_SRC}" "${STAGE_DIR}/bin/cdpdeck.exe"
+  chmod 755 "${STAGE_DIR}/bin/cdpdeck.exe"
+  has_stage_bin=1
+fi
 
 # Harden staged bridge-config.js DACL BEFORE writing pairing token into it
 STAGE_BRIDGE_CFG="${STAGE_DIR}/extension/bridge-config.js"
@@ -216,11 +249,21 @@ if [[ -d "${WSL_TARGET}/server.old" ]]; then
     exit 1
   fi
 fi
+if [[ -d "${WSL_TARGET}/bin.old" ]]; then
+  if [[ ! -d "${WSL_TARGET}/bin" ]]; then
+    mv "${WSL_TARGET}/bin.old" "${WSL_TARGET}/bin"
+  else
+    echo "Error: Both ${WSL_TARGET}/bin and ${WSL_TARGET}/bin.old exist from an interrupted rollback. Inspect and resolve manually before reinstalling." >&2
+    exit 1
+  fi
+fi
 
 moved_ext=0
 moved_srv=0
+moved_bin=0
 placed_ext=0
 placed_srv=0
+placed_bin=0
 rb_errors=()
 
 rollback_one() {
@@ -262,6 +305,7 @@ rollback_swap() {
   rb_errors=()
   rollback_one extension "${moved_ext}" "${placed_ext}" || true
   rollback_one server "${moved_srv}" "${placed_srv}" || true
+  rollback_one bin "${moved_bin}" "${placed_bin}" || true
   if (( ${#rb_errors[@]} > 0 )); then
     return 1
   fi
@@ -275,11 +319,17 @@ fi
 if (( swap_failed == 0 )) && [[ -d "${WSL_TARGET}/server" ]]; then
   mv -T "${WSL_TARGET}/server" "${WSL_TARGET}/server.old" && moved_srv=1 || swap_failed=1
 fi
+if (( swap_failed == 0 && has_stage_bin == 1 )) && [[ -d "${WSL_TARGET}/bin" ]]; then
+  mv -T "${WSL_TARGET}/bin" "${WSL_TARGET}/bin.old" && moved_bin=1 || swap_failed=1
+fi
 if (( swap_failed == 0 )); then
   mv -T "${STAGE_DIR}/extension" "${WSL_TARGET}/extension" && placed_ext=1 || swap_failed=1
 fi
 if (( swap_failed == 0 )); then
   mv -T "${STAGE_DIR}/server" "${WSL_TARGET}/server" && placed_srv=1 || swap_failed=1
+fi
+if (( swap_failed == 0 && has_stage_bin == 1 )); then
+  mv -T "${STAGE_DIR}/bin" "${WSL_TARGET}/bin" && placed_bin=1 || swap_failed=1
 fi
 if (( swap_failed == 0 )); then
   if ! WIN_LIVE_BRIDGE_CFG="$(wslpath -w "${WSL_TARGET}/extension/bridge-config.js")"; then
@@ -291,41 +341,61 @@ fi
 
 # Generate repo mcp_config.json atomically BEFORE removing .old backups (unless CDPDECK_MODE=cli)
 if (( swap_failed == 0 )) && [[ "${CDPDECK_MODE:-both}" != "cli" ]]; then
-  WIN_SERVER="${WIN_TARGET}\\server\\index.mjs"
   if ! TMP_MCP_CONFIG="$(mktemp "${SCRIPT_DIR}/.mcp_config.json.tmp.XXXXXX")"; then
     swap_failed=1
-  elif ! node -e '
-    const fs = require("fs");
-    const [outPath, winNode, winServer] = process.argv.slice(1);
-    const data = {
-      mcpServers: {
-        browser: {
-          command: winNode,
-          args: [winServer]
-        }
-      }
-    };
-    fs.writeFileSync(outPath, JSON.stringify(data, null, 2) + "\n", "utf8");
-  ' "${TMP_MCP_CONFIG}" "${WIN_NODE}" "${WIN_SERVER}"; then
-    swap_failed=1
-  elif ! mv -f "${TMP_MCP_CONFIG}" "${SCRIPT_DIR}/mcp_config.json"; then
-    swap_failed=1
+  elif [[ "${EFFECTIVE_RUNTIME}" == "rust" ]]; then
+    MCP_CMD="${WSL_TARGET}/bin/cdpdeck.exe"
+    if ! node -e '
+      const fs = require("fs");
+      const [outPath, cmd] = process.argv.slice(1);
+      const data = { mcpServers: { browser: { command: cmd, args: ["mcp"] } } };
+      fs.writeFileSync(outPath, JSON.stringify(data, null, 2) + "\n", "utf8");
+    ' "${TMP_MCP_CONFIG}" "${MCP_CMD}"; then
+      swap_failed=1
+    elif ! mv -f "${TMP_MCP_CONFIG}" "${SCRIPT_DIR}/mcp_config.json"; then
+      swap_failed=1
+    else
+      TMP_MCP_CONFIG=""
+    fi
   else
-    TMP_MCP_CONFIG=""
+    WIN_SERVER="${WIN_TARGET}\\server\\index.mjs"
+    if ! node -e '
+      const fs = require("fs");
+      const [outPath, winNode, winServer] = process.argv.slice(1);
+      const data = {
+        mcpServers: {
+          browser: {
+            command: winNode,
+            args: [winServer]
+          }
+        }
+      };
+      fs.writeFileSync(outPath, JSON.stringify(data, null, 2) + "\n", "utf8");
+    ' "${TMP_MCP_CONFIG}" "${WIN_NODE}" "${WIN_SERVER}"; then
+      swap_failed=1
+    elif ! mv -f "${TMP_MCP_CONFIG}" "${SCRIPT_DIR}/mcp_config.json"; then
+      swap_failed=1
+    else
+      TMP_MCP_CONFIG=""
+    fi
   fi
 fi
 
 if (( swap_failed == 1 )); then
   if rollback_swap; then
-    echo "Error: Failed to swap staged extension/server or write mcp_config.json; rolled back cleanly." >&2
+    echo "Error: Failed to swap staged extension/server/bin or write mcp_config.json; rolled back cleanly." >&2
   else
-    echo "Error: Failed to swap staged extension/server or write mcp_config.json; PARTIAL ROLLBACK — failed steps: ${rb_errors[*]}; preserved .old backups." >&2
+    echo "Error: Failed to swap staged extension/server/bin or write mcp_config.json; PARTIAL ROLLBACK — failed steps: ${rb_errors[*]}; preserved .old backups." >&2
   fi
   exit 1
 fi
-rm -rf "${WSL_TARGET}/extension.old" "${WSL_TARGET}/server.old"
+rm -rf "${WSL_TARGET}/extension.old" "${WSL_TARGET}/server.old" "${WSL_TARGET}/bin.old"
 
-echo "Installed CDPDeck v${PLUGIN_VERSION} (${WIN_NODE_VER})!"
+if [[ "${EFFECTIVE_RUNTIME}" == "rust" ]]; then
+  echo "Installed CDPDeck v${PLUGIN_VERSION} (rust runtime)!"
+else
+  echo "Installed CDPDeck v${PLUGIN_VERSION} (node ${WIN_NODE_VER})!"
+fi
 echo "  Target dir:    ${WIN_TARGET}"
 echo "  Bridge port:   127.0.0.1:${PORT}"
 echo "  Extension ID:  ${EXT_ID}"

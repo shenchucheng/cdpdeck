@@ -16,7 +16,7 @@ CDPDeck 是一个零外部依赖、跨平台的 **Chrome MV3 扩展 + 本地 MCP
 | 多对话并发操作浏览器 | 多个 AI 会话互相误关、误操作对方的标签页 | 按 `sessionId` 划分独立彩色 **Tab Group** + 持久化归属隔离；`close_session` 仅关 AI 新建页，保留用户已有页 |
 
 ### 核心特性
-- **零外部依赖**：纯 Node.js（≥ 22）内置模块 + 原生 Chrome MV3 扩展，无需 `npm install`。
+- **零外部依赖**：默认采用单一 Rust 静态二进制（`bin/cdpdeck` / `bin/cdpdeck.exe`，< 1 MB、常驻 Daemon 仅 ~3 MB 内存），同时保留零依赖 Node.js（≥ 22）实现作为兜底回退（`--runtime auto|rust|node`）。
 - **多客户端共享同一 Chrome**：本地 Bridge 自动采用 **Leader / Peer** 架构，多个 AI 客户端可同时连接，Leader 退出时 Peer 5 秒内自动接管。
 - **默认安全收口**：固定扩展 ID 白名单、本地回环 WebSocket 双向 HMAC-SHA256 认证与 `Origin` 校验、`evaluate` 默认关闭、自动拦截 `chrome://`/`file://`/隐身标签，并在快照与日志中自动脱敏密码与 URL 查询参数。
 - **随时一键接管**：点击 Chrome 工具栏扩展图标可一键**暂停**（立即冻结所有 AI 变更并分离调试器）、管理各会话分组或按需开关 `evaluate`。
@@ -26,27 +26,28 @@ CDPDeck 是一个零外部依赖、跨平台的 **Chrome MV3 扩展 + 本地 MCP
 ## 工作原理与项目结构
 
 ```text
-cdpdeck CLI (server/cli.mjs, 短连接秒退) ──┐
-                                            ├──► ws://127.0.0.1:19222/peer
-可选 MCP 壳 (cdpdeck mcp / server/index.mjs)┘             │
-                                                          ▼
-                                     常驻 Daemon (server/daemon.mjs + hub.mjs)
-                                     鉴权路由 + 录屏帧流/ffmpeg + 脱敏日志
-                                                          │ ws://.../extension (protocol=2)
-                                                          ▼
-                                     Chrome MV3 扩展 (extension/background.js)
-                                     ├─ 按 sessionId 隔离 Tab Group 与归属存储
-                                     ├─ 按需附着 chrome.debugger + expectOrigin 校验
-                                     └─ Popup 面板 (状态徽章 / 一键暂停 / 录屏与开关控制)
+cdpdeck CLI (Rust 单二进制或 cli.mjs) ──┐
+                                        ├──► ws://127.0.0.1:19222/peer
+可选 MCP 壳 (cdpdeck mcp / index.mjs) ───┘             │
+                                                      ▼
+                                 常驻 Daemon (cdpdeck daemon run / daemon.mjs)
+                                 鉴权路由 + 录屏帧流/ffmpeg + 脱敏日志
+                                                      │ ws://.../extension (protocol=2)
+                                                      ▼
+                                 Chrome MV3 扩展 (extension/background.js)
+                                 ├─ 按 sessionId 隔离 Tab Group 与归属存储
+                                 ├─ 按需附着 chrome.debugger + expectOrigin 校验
+                                 └─ Popup 面板 (状态徽章 / 一键暂停 / 录屏与开关控制)
 ```
 
 ### 目录结构
 
 | 路径 | 说明 |
 |---|---|
-| `server/` | 零依赖后端：常驻 Hub（`hub.mjs`）、独立 Daemon（`daemon.mjs`）、薄 CLI（`cli.mjs`）、`/peer` 客户端（`peer-client.mjs`）、可选 MCP 壳（`index.mjs`）及录屏/协议/鉴权模块 |
+| `rust/` & `bin/` | Rust 单二进制后端源码及预编译产物（`bin/cdpdeck` Linux ELF 与 `bin/cdpdeck.exe` Windows PE），内置 `cli`、`daemon`、`hub`、`mcp`、`recorder`、`ws`、`auth` |
+| `server/` | 零依赖 Node.js 回退后端（`--runtime node` 时使用）及测试基线 |
 | `extension/` | Chrome MV3 扩展源码（`background.js`、`content.js`、`popup.html`/`popup.js`、`manifest.json` 及 `lib/` 归属/锁/策略/退避模块） |
-| `install.mjs` / `install.sh` | 跨平台安装器（支持 `--mode both\|cli\|mcp`，安装 `cdpdeck` 命令、配对 `token` 与可选 `mcp_config.json`） |
+| `install.mjs` / `install.sh` | 跨平台安装器（支持 `--mode both\|cli\|mcp`、`--runtime auto\|rust\|node`，安装 `cdpdeck` 命令、配对 `token` 与可选 `mcp_config.json`） |
 | `skills/cdpdeck/` | 配套 Agent Skill 说明文档（`SKILL.md`） |
 | `tools/` | 固定扩展 ID 派生与公钥工具（`ext-id.mjs`、`gen-key.mjs`） |
 | `tests/` & `evals/` | 自动化单元测试（`npm test`）与隔离真机 Chrome Live E2E 测试套件（`npm run test:e2e`） |
@@ -76,7 +77,7 @@ cdpdeck CLI (server/cli.mjs, 短连接秒退) ──┐
    ```
    - 该命令会自动识别 **macOS / 原生 Linux / 原生 Windows / WSL → Windows Chrome**，生成受当前用户独占权限保护的 32 字节配对 `token`，部署 `extension/` 与 `server/`，并在仓库根目录生成 `mcp_config.json`。
    - 返回 JSON 包含 `platform`、`extensionDir`、`port`、`extensionId`（固定为 `mmdegpmpnimlccajofokjlammaegafpo`）与 `mcpServer: { command, args }`。
-   - 如需自定义端口（默认 `19222`）、部署目录名（默认 `cdpdeck`）或安装模式，可传 `--port <port>` / `--target <name>` / `--mode both|cli|mcp`（`both` 同时安装 `~/.local/bin/cdpdeck` 与 `mcp_config.json`，`cli` 为纯 CLI + Daemon 模式）；在 WSL 中若希望控制 Linux 本机 Chrome 而非 Windows Chrome，传 `--native`。
+   - 如需自定义端口（默认 `19222`）、部署目录名（默认 `cdpdeck`）、运行模式或运行时，可传 `--port <port>` / `--target <name>` / `--mode both|cli|mcp` / `--runtime auto|rust|node`（`auto` 优先部署 `bin/` 下的 Rust 单二进制，缺失时自动回退 Node.js）；在 WSL 中若希望控制 Linux 本机 Chrome 而非 Windows Chrome，传 `--native`。
 4. **接入当前客户端的 MCP 配置**：
    - **Antigravity**：已在 `~/.gemini/config/plugins/cdpdeck/mcp_config.json` 自动生成，启用/重载 `cdpdeck` 插件即可。
    - **其他客户端**（Claude Code / Cursor / Codex / Gemini CLI）：将返回 JSON 中的 `mcpServer` 写入对应客户端的 MCP 配置文件，例如：
@@ -180,6 +181,9 @@ cdpdeck screenshot -s demo
 - **开发者运行测试**：
   ```bash
   npm test
+  npm run test:rust
+  npm run test:e2e
+  CDPDECK_BIN=./bin/cdpdeck npm run test:e2e
   ```
 
 ---

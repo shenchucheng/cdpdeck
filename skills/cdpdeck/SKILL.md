@@ -7,7 +7,7 @@ description: "Control the user's daily Chrome browser in the background via the 
 
 Use either the **CDPDeck CLI (`cdpdeck`)** (backed by a persistent background Daemon) or the `browser` **MCP server** (9 tools: `tab`, `act`, `navigate`, `wait_for`, `snapshot`, `screenshot`, `get_logs`, `evaluate`, `record`) to control the user's live Chrome browser silently in the background.
 
-> **Prefer CLI when available** (`~/.local/bin/cdpdeck`): it connects directly to the persistent Daemon (~30–60ms per step), supports zero-plaintext KeyVault piping via `--stdin --expect-origin`, writes screenshots cleanly to disk, and saves context tokens.
+> **Prefer CLI when available** (`~/.local/bin/cdpdeck`, native Rust binary by default): it connects directly to the persistent Daemon (~35–80ms per step), supports zero-plaintext KeyVault piping via `--stdin --expect-origin`, writes screenshots cleanly to disk, and saves context tokens.
 
 ## Core Rules
 

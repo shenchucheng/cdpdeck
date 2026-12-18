@@ -89,7 +89,10 @@ async function waitForHttpOk(url, timeoutMs = 8000) {
 }
 
 function spawnMcpClient(envOverrides) {
-  const proc = spawn(process.execPath, [path.join(rootDir, "server", "index.mjs")], {
+  const cdpBin = process.env.CDPDECK_BIN ? path.resolve(rootDir, process.env.CDPDECK_BIN) : null;
+  const cmd = cdpBin || process.execPath;
+  const args = cdpBin ? ["mcp"] : [path.join(rootDir, "server", "index.mjs")];
+  const proc = spawn(cmd, args, {
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, ...envOverrides }
   });
@@ -208,6 +211,7 @@ fs.writeFileSync(
 
 const commonEnv = {
   CDPDECK_CONFIG: configPath,
+  CDPDECK_CLIENT_CONFIG: "/nonexistent",
   CDPDECK_LOG_DIR: logDir,
   CDPDECK_RECORDINGS_DIR: recordingsDir,
   CDPDECK_FFMPEG_PATH: ""
@@ -415,14 +419,16 @@ try {
     return `reason=${stopAfterClose.data.reason}, frames=${stopAfterClose.data.frameCount}`;
   });
 
+  const cdpBin = process.env.CDPDECK_BIN ? path.resolve(rootDir, process.env.CDPDECK_BIN) : null;
   const cliPath = path.join(rootDir, "server", "cli.mjs");
   const cliEnv = {
     ...process.env,
     CDPDECK_CONFIG: configPath,
+    CDPDECK_CLIENT_CONFIG: "/nonexistent",
     CDPDECK_NO_AUTO_START: "1"
   };
   const runCliSync = (args, stdinStr = null) =>
-    execFileSync(process.execPath, [cliPath, ...args], {
+    execFileSync(cdpBin || process.execPath, cdpBin ? args : [cliPath, ...args], {
       env: cliEnv,
       encoding: "utf8",
       input: stdinStr ?? undefined

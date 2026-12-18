@@ -4,7 +4,7 @@
  * Supports: macOS, native Linux, native Windows, and WSL -> Windows Chrome.
  *
  * Usage:
- *   node install.mjs [--target cdpdeck] [--port 19222] [--node <path>] [--mode both|cli|mcp] [--json] [--native]
+ *   node install.mjs [--target cdpdeck] [--port 19222] [--node <path>] [--mode both|cli|mcp] [--runtime auto|rust|node] [--json] [--native]
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -22,6 +22,7 @@ function parseArgs(argv) {
     port: Number(process.env.CDPDECK_PORT || 19222),
     nodeBin: process.env.CDPDECK_NODE || "",
     mode: process.env.CDPDECK_MODE || "both",
+    runtime: process.env.CDPDECK_RUNTIME || "auto",
     json: false,
     native: false,
     help: false
@@ -39,6 +40,8 @@ function parseArgs(argv) {
     else if (a.startsWith("--node=")) opts.nodeBin = a.slice("--node=".length);
     else if (a === "--mode" && i + 1 < argv.length) opts.mode = argv[++i];
     else if (a.startsWith("--mode=")) opts.mode = a.slice("--mode=".length);
+    else if (a === "--runtime" && i + 1 < argv.length) opts.runtime = argv[++i];
+    else if (a.startsWith("--runtime=")) opts.runtime = a.slice("--runtime=".length);
     else throw new Error(`Unknown argument: ${a}`);
   }
   return opts;
@@ -60,30 +63,81 @@ function validateOptions(opts) {
   if (!["both", "cli", "mcp"].includes(opts.mode)) {
     throw new Error(`Invalid mode '${opts.mode}' (expected 'both', 'cli', or 'mcp').`);
   }
+  if (!["auto", "rust", "node"].includes(opts.runtime)) {
+    throw new Error(`Invalid runtime '${opts.runtime}' (expected 'auto', 'rust', or 'node').`);
+  }
+}
+
+function hasValidBinaryForHost(binPath, targetOs) {
+  if (!fs.existsSync(binPath)) return false;
+  const fd = fs.openSync(binPath, "r");
+  try {
+    const hdr = Buffer.alloc(4);
+    const n = fs.readSync(fd, hdr, 0, 4, 0);
+    if (n < 2) return false;
+    if (targetOs === "windows") return hdr[0] === 0x4d && hdr[1] === 0x5a;
+    if (n < 4) return false;
+    if (targetOs === "linux") return hdr[0] === 0x7f && hdr[1] === 0x45 && hdr[2] === 0x4c && hdr[3] === 0x46;
+    if (targetOs === "macos") {
+      const u = hdr.readUInt32BE(0);
+      return u === 0xcffaedfe || u === 0xcefaedfe || u === 0xfeedfacf || u === 0xfeedface || u === 0xcafebabe || u === 0xbebafeca;
+    }
+    return false;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function resolveEffectiveRuntime(opts, targetPlatform) {
+  if (opts.runtime === "node") return "node";
+  if (targetPlatform === "wsl") {
+    const linuxBin = path.join(SCRIPT_DIR, "bin", "cdpdeck");
+    const winBin = path.join(SCRIPT_DIR, "bin", "cdpdeck.exe");
+    const ok = hasValidBinaryForHost(linuxBin, "linux") && hasValidBinaryForHost(winBin, "windows");
+    if (ok) return "rust";
+    if (opts.runtime === "rust") {
+      throw new Error(`--runtime rust requested, but prebuilt binaries are missing/invalid at ${linuxBin} and ${winBin}. Run 'npm run build:rust' first.`);
+    }
+    return "node";
+  }
+  const exeName = targetPlatform === "windows" ? "cdpdeck.exe" : "cdpdeck";
+  const binPath = path.join(SCRIPT_DIR, "bin", exeName);
+  const ok = hasValidBinaryForHost(binPath, targetPlatform);
+  if (ok) return "rust";
+  if (opts.runtime === "rust") {
+    throw new Error(`--runtime rust requested, but prebuilt binary for ${targetPlatform} is missing/invalid at ${binPath}. Run 'npm run build:rust' first.`);
+  }
+  return "node";
 }
 
 function installCliArtifacts({
+  runtime = "node",
   platform,
   configPath,
   port,
   daemonEntry,
   cliEntry,
   cliNodeBin,
+  cliSrcBin = null,
+  targetExePath = null,
   winNodeBin = null,
-  winDaemonEntry = null
+  winDaemonEntry = null,
+  winDaemonExe = null
 }) {
   const clientConfigDir = path.join(os.homedir(), ".config", "cdpdeck");
   fs.mkdirSync(clientConfigDir, { recursive: true });
   const clientConfigPath = path.join(clientConfigDir, "client.json");
   const tmpCfg = path.join(clientConfigDir, `.client.json.tmp.${crypto.randomBytes(6).toString("hex")}`);
   const clientPayload = {
+    runtime,
     platform,
     configPath,
     port,
     daemonEntry,
     cliEntry,
     ...(winNodeBin ? { winNodeBin } : {}),
-    ...(winDaemonEntry ? { winDaemonEntry } : {})
+    ...(winDaemonEntry ? { winDaemonEntry } : {}),
+    ...(winDaemonExe ? { winDaemonExe } : {})
   };
   fs.writeFileSync(tmpCfg, JSON.stringify(clientPayload, null, 2) + "\n", { mode: 0o600 });
   if (process.platform !== "win32") fs.chmodSync(tmpCfg, 0o600);
@@ -93,15 +147,23 @@ function installCliArtifacts({
   if (process.platform === "win32") {
     const cmdPath = path.join(path.dirname(cliEntry), "..", "cdpdeck.cmd");
     const resolvedCmd = path.resolve(cmdPath);
-    fs.writeFileSync(resolvedCmd, `@echo off\r\n"${cliNodeBin}" "${cliEntry}" %*\r\n`, "utf8");
+    if (runtime === "rust" && targetExePath) {
+      fs.writeFileSync(resolvedCmd, `@echo off\r\n"${targetExePath}" %*\r\n`, "utf8");
+    } else {
+      fs.writeFileSync(resolvedCmd, `@echo off\r\n"${cliNodeBin}" "${cliEntry}" %*\r\n`, "utf8");
+    }
     cliBin = resolvedCmd;
   } else {
     const binDir = path.join(os.homedir(), ".local", "bin");
     fs.mkdirSync(binDir, { recursive: true });
     cliBin = path.join(binDir, "cdpdeck");
-    const esc = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
     const tmpBin = path.join(binDir, `.cdpdeck.tmp.${crypto.randomBytes(6).toString("hex")}`);
-    fs.writeFileSync(tmpBin, `#!/usr/bin/env sh\nexec ${esc(cliNodeBin)} ${esc(cliEntry)} "$@"\n`, { mode: 0o755 });
+    if (runtime === "rust" && cliSrcBin) {
+      fs.copyFileSync(cliSrcBin, tmpBin);
+    } else {
+      const esc = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
+      fs.writeFileSync(tmpBin, `#!/usr/bin/env sh\nexec ${esc(cliNodeBin)} ${esc(cliEntry)} "$@"\n`, { mode: 0o755 });
+    }
     fs.chmodSync(tmpBin, 0o755);
     fs.renameSync(tmpBin, cliBin);
   }
@@ -174,11 +236,13 @@ function hardenFilePermissions(filePath) {
 }
 
 function installViaWsl(opts) {
+  const effectiveRuntime = resolveEffectiveRuntime(opts, "wsl");
   const env = {
     ...process.env,
     CDPDECK_TARGET_NAME: opts.target,
     CDPDECK_PORT: String(opts.port),
-    CDPDECK_MODE: opts.mode
+    CDPDECK_MODE: opts.mode,
+    CDPDECK_RUNTIME: effectiveRuntime
   };
   if (opts.nodeBin) env.CDPDECK_NODE = opts.nodeBin;
 
@@ -209,20 +273,24 @@ function installViaWsl(opts) {
   const extensionDir = `${targetDir}\\extension`;
   const serverEntry = `${targetDir}\\server\\index.mjs`;
   const daemonEntry = `${targetDir}\\server\\daemon.mjs`;
+  const winDaemonExe = `${targetDir}\\bin\\cdpdeck.exe`;
   const winNodePath = opts.nodeBin || "/mnt/c/Program Files/nodejs/node.exe";
   const winNodeBin = execFileSync("wslpath", ["-w", winNodePath], { encoding: "utf8" }).trim();
 
   let cliInfo = null;
   if (opts.mode === "both" || opts.mode === "cli") {
     cliInfo = installCliArtifacts({
+      runtime: effectiveRuntime,
       platform: "wsl",
       configPath: path.join(wslTargetDir, "server", "config.json"),
       port: opts.port,
       daemonEntry: path.join(wslTargetDir, "server", "daemon.mjs"),
       cliEntry: path.join(wslTargetDir, "server", "cli.mjs"),
       cliNodeBin: process.execPath,
+      cliSrcBin: path.join(SCRIPT_DIR, "bin", "cdpdeck"),
       winNodeBin,
-      winDaemonEntry: daemonEntry
+      winDaemonEntry: daemonEntry,
+      winDaemonExe: effectiveRuntime === "rust" ? winDaemonExe : null
     });
   }
 
@@ -231,6 +299,7 @@ function installViaWsl(opts) {
       JSON.stringify(
         {
           ok: true,
+          runtime: effectiveRuntime,
           platform: "wsl",
           mode: opts.mode,
           version: pluginVersion,
@@ -238,6 +307,7 @@ function installViaWsl(opts) {
           extensionDir,
           serverEntry,
           daemonEntry,
+          ...(effectiveRuntime === "rust" ? { daemonExe: winDaemonExe } : {}),
           port: opts.port,
           extensionId: extId,
           mcpConfigPath: opts.mode === "cli" ? null : mcpConfigPath,
@@ -251,6 +321,7 @@ function installViaWsl(opts) {
   } else {
     process.stdout.write(stdout);
     if (cliInfo) {
+      console.log(`  Runtime:       ${effectiveRuntime}`);
       console.log(`  CLI binary:    ${cliInfo.cliBin}`);
       console.log(`  Client config: ${cliInfo.clientConfigPath}`);
     }
@@ -258,8 +329,10 @@ function installViaWsl(opts) {
 }
 
 function installNative(opts) {
+  const platformName = process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux";
+  const effectiveRuntime = resolveEffectiveRuntime(opts, platformName);
   const nodeBin = opts.nodeBin || process.execPath;
-  const nodeVer = checkNodeVersion(nodeBin);
+  const nodeVer = effectiveRuntime === "node" ? checkNodeVersion(nodeBin) : "rust";
   const homeDir = os.homedir();
   const targetDir = path.join(homeDir, opts.target);
   const resolvedHome = path.resolve(homeDir);
@@ -306,20 +379,31 @@ function installNative(opts) {
   ).trim();
   const pluginVersion = JSON.parse(fs.readFileSync(path.join(SCRIPT_DIR, "plugin.json"), "utf8")).version || "0.3.0-dev";
 
-  // Stage extension/ and server/
+  // Stage extension/, server/, and optional bin/
   const stageDir = fs.mkdtempSync(path.join(targetDir, ".stage-"));
   const extLive = path.join(targetDir, "extension");
   const srvLive = path.join(targetDir, "server");
+  const binLive = path.join(targetDir, "bin");
   const extOld = path.join(targetDir, "extension.old");
   const srvOld = path.join(targetDir, "server.old");
+  const binOld = path.join(targetDir, "bin.old");
+  const exeName = platformName === "windows" ? "cdpdeck.exe" : "cdpdeck";
   let movedExt = false;
   let movedSrv = false;
+  let movedBin = false;
   let placedExt = false;
   let placedSrv = false;
+  let placedBin = false;
 
   try {
     fs.cpSync(path.join(SCRIPT_DIR, "extension"), path.join(stageDir, "extension"), { recursive: true });
     fs.cpSync(path.join(SCRIPT_DIR, "server"), path.join(stageDir, "server"), { recursive: true });
+    if (effectiveRuntime === "rust") {
+      fs.mkdirSync(path.join(stageDir, "bin"), { recursive: true });
+      const stageBinPath = path.join(stageDir, "bin", exeName);
+      fs.copyFileSync(path.join(SCRIPT_DIR, "bin", exeName), stageBinPath);
+      if (process.platform !== "win32") fs.chmodSync(stageBinPath, 0o755);
+    }
 
     const stageBridgeCfg = path.join(stageDir, "extension", "bridge-config.js");
     fs.rmSync(stageBridgeCfg, { force: true });
@@ -341,7 +425,8 @@ function installNative(opts) {
     // Recover interrupted .old backups
     for (const [live, old] of [
       [extLive, extOld],
-      [srvLive, srvOld]
+      [srvLive, srvOld],
+      [binLive, binOld]
     ]) {
       if (fs.existsSync(old)) {
         if (!fs.existsSync(live)) fs.renameSync(old, live);
@@ -357,16 +442,28 @@ function installNative(opts) {
       fs.renameSync(srvLive, srvOld);
       movedSrv = true;
     }
+    if (effectiveRuntime === "rust" && fs.existsSync(binLive)) {
+      fs.renameSync(binLive, binOld);
+      movedBin = true;
+    }
     fs.renameSync(path.join(stageDir, "extension"), extLive);
     placedExt = true;
     fs.renameSync(path.join(stageDir, "server"), srvLive);
     placedSrv = true;
+    if (effectiveRuntime === "rust") {
+      fs.renameSync(path.join(stageDir, "bin"), binLive);
+      placedBin = true;
+    }
     hardenFilePermissions(path.join(extLive, "bridge-config.js"));
 
     const serverEntry = path.join(srvLive, "index.mjs");
     const daemonEntry = path.join(srvLive, "daemon.mjs");
     const cliEntry = path.join(srvLive, "cli.mjs");
-    const mcpServer = { command: nodeBin, args: [serverEntry] };
+    const liveBinExe = path.join(binLive, exeName);
+    const mcpServer =
+      effectiveRuntime === "rust"
+        ? { command: liveBinExe, args: ["mcp"] }
+        : { command: nodeBin, args: [serverEntry] };
     const mcpConfigPath = path.join(SCRIPT_DIR, "mcp_config.json");
     if (opts.mode === "cli") {
       fs.rmSync(mcpConfigPath, { force: true });
@@ -378,18 +475,21 @@ function installNative(opts) {
 
     fs.rmSync(extOld, { recursive: true, force: true });
     fs.rmSync(srvOld, { recursive: true, force: true });
+    fs.rmSync(binOld, { recursive: true, force: true });
     fs.rmSync(stageDir, { recursive: true, force: true });
 
-    const platformName = process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux";
     let cliInfo = null;
     if (opts.mode === "both" || opts.mode === "cli") {
       cliInfo = installCliArtifacts({
+        runtime: effectiveRuntime,
         platform: platformName,
         configPath: path.join(srvLive, "config.json"),
         port: opts.port,
         daemonEntry,
         cliEntry,
-        cliNodeBin: nodeBin
+        cliNodeBin: nodeBin,
+        cliSrcBin: effectiveRuntime === "rust" ? liveBinExe : null,
+        targetExePath: effectiveRuntime === "rust" ? liveBinExe : null
       });
     }
 
@@ -398,6 +498,7 @@ function installNative(opts) {
         JSON.stringify(
           {
             ok: true,
+            runtime: effectiveRuntime,
             platform: platformName,
             mode: opts.mode,
             version: pluginVersion,
@@ -405,6 +506,7 @@ function installNative(opts) {
             extensionDir: extLive,
             serverEntry,
             daemonEntry,
+            ...(effectiveRuntime === "rust" ? { daemonExe: liveBinExe } : {}),
             port: opts.port,
             extensionId: extId,
             mcpConfigPath: opts.mode === "cli" ? null : mcpConfigPath,
@@ -438,6 +540,8 @@ function installNative(opts) {
     if (movedExt && fs.existsSync(extOld) && !fs.existsSync(extLive)) fs.renameSync(extOld, extLive);
     if (placedSrv) fs.rmSync(srvLive, { recursive: true, force: true });
     if (movedSrv && fs.existsSync(srvOld) && !fs.existsSync(srvLive)) fs.renameSync(srvOld, srvLive);
+    if (placedBin) fs.rmSync(binLive, { recursive: true, force: true });
+    if (movedBin && fs.existsSync(binOld) && !fs.existsSync(binLive)) fs.renameSync(binOld, binLive);
     fs.rmSync(stageDir, { recursive: true, force: true });
     throw err;
   }
@@ -456,9 +560,10 @@ function main() {
         "Options:",
         "  --target <name>       Deployment folder under home/USERPROFILE (default: cdpdeck)",
         "  --port <port>         Local WebSocket bridge port (default: 19222)",
-        "  --node <path>         Override Node.js executable path",
-        "  --mode both|cli|mcp   Install CLI+Daemon, MCP, or both (default: both)",
-        "  --native              Force native Linux install even when running inside WSL",
+        "  --node <path>             Override Node.js executable path",
+        "  --mode both|cli|mcp       Install CLI+Daemon, MCP, or both (default: both)",
+        "  --runtime auto|rust|node  Choose Rust single-binary or Node.js runtime (default: auto)",
+        "  --native                  Force native Linux install even when running inside WSL",
         "  --json            Print machine-readable JSON result (for AI agents)",
         "  -h, --help        Show this help"
       ].join("\n")

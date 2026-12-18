@@ -64,3 +64,7 @@
 ## 6. 常驻 Daemon + 薄 CLI + `expectOrigin`（`0.3.0-dev`）
 - **控制面与执行面分离**：将原 `server/index.mjs` 中的 Leader Hub 抽离为共享 `server/hub.mjs`，由独立守护进程 `server/daemon.mjs` 常驻监听 `127.0.0.1:19222`；`server/cli.mjs` 与可选的薄 MCP 壳（`server/index.mjs` / `cdpdeck mcp`）均通过 `server/peer-client.mjs`（双向 HMAC-SHA256 `/peer`）连入共享 Hub。WSL → Windows 模式下 Daemon 常驻 Windows 侧，Linux CLI 直接经 localhost 转发与 Windows Daemon 通信，免去每次调用跨端拉起 `node.exe` 的冷启动延迟。
 - **通用零明文密钥管道（`--stdin` / `--from-env` + `expectOrigin`）**：CDPDeck 不耦合任何特定密钥管理工具；`type --stdin` / `--from-env` 从管道或环境变量读取输入并设 `redactResult: true`（响应不回显输入与长度），且默认强制要求 `--expect-origin`；扩展侧在 `withOwnedTab` 锁内依据可信 `tabs.get(tabId).url` 校验 `origin`，不匹配立即返回 `ORIGIN_MISMATCH`。
+
+## 7. Rust 单二进制后端（`0.3.0-dev`）
+- **全功能原生实现**（`rust/src/`）：使用纯粹 Rust 实现 CLI（`cli.rs`）、常驻 Daemon（`daemon.rs`）、WebSocket Hub（`hub.rs`）、MCP stdio/Leader-Peer 故障转移（`mcp.rs`）、RFC 6455（`ws.rs`）、双向 HMAC-SHA256 鉴权（`auth.rs` + `crypto.rs`）、录屏帧流与 `ffconcat`/XSS-safe 离线回放（`recorder.rs`）及 9 个工具的参数/预算校验（`protocol.rs`），通过 `extension/background.js` `protocol=2` 无缝对接。
+- **零运行时依赖与双平台产物**：交叉编译输出 Linux ELF（`bin/cdpdeck`）与 Windows PE（`bin/cdpdeck.exe`），单文件体积均小于 1 MB；Daemon 常驻内存由 Node.js ~63 MiB 降至 ~3 MiB。`install.mjs` 与 `install.sh` 支持 `--runtime auto|rust|node`（默认 `auto` 优先 Rust，缺失时回退 Node.js）。

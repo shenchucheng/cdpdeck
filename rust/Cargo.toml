@@ -1,0 +1,29 @@
+[package]
+name = "cdpdeck"
+version = "0.3.0-dev"
+edition = "2021"
+license = "MIT"
+description = "CDPDeck unified CLI, Daemon, WebSocket Hub, Recorder, and MCP backend"
+
+[[bin]]
+name = "cdpdeck"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+hex = "0.4"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
