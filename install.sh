@@ -291,7 +291,6 @@ fi
 
 # Generate repo mcp_config.json atomically BEFORE removing .old backups (unless CDPDECK_MODE=cli)
 if (( swap_failed == 0 )) && [[ "${CDPDECK_MODE:-both}" != "cli" ]]; then
-if (( swap_failed == 0 )); then
   WIN_SERVER="${WIN_TARGET}\\server\\index.mjs"
   if ! TMP_MCP_CONFIG="$(mktemp "${SCRIPT_DIR}/.mcp_config.json.tmp.XXXXXX")"; then
     swap_failed=1
