@@ -678,13 +678,8 @@ async function runCli(argv) {
 
     let textVal;
     let redactResult = false;
-    if (useStdin || useEnv) {
-      if (!expectOrigin && !flags["unsafe-allow-any-origin"]) {
-        throw new BridgeError(
-          ERROR_CODES.INVALID_PARAMS,
-          "Secret input via --stdin or --from-env requires --expect-origin <origin> (or explicit --unsafe-allow-any-origin)."
-        );
-      }
+    let useStdinOrEnv = useStdin || useEnv;
+    if (useStdinOrEnv) {
       redactResult = true;
       if (useStdin) {
         const rawStdin = await readAllStdin();
@@ -818,7 +813,15 @@ async function runCli(argv) {
     return 0;
   }
 
-  process.stdout.write(JSON.stringify(result, null, flags.pretty ? 2 : 0) + "\n");
+  const outResult =
+    toolArgs.redactResult && result && typeof result === "object"
+      ? (() => {
+          const { typedLength: _dropped, ...rest } = result;
+          return { ...rest, redacted: true };
+        })()
+      : result;
+
+  process.stdout.write(JSON.stringify(outResult, null, flags.pretty ? 2 : 0) + "\n");
   return 0;
 }
 

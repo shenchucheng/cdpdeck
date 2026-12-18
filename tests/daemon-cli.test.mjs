@@ -270,15 +270,18 @@ describe("daemon.mjs & cli.mjs", () => {
       assert.equal(clickRes.code, 0, clickRes.stderr);
       assert.equal(seenPayloads.at(-1).params.ref, "g1e5");
 
-      // 3. Reject --stdin without --expect-origin (no secret sent over wire)
-      const beforeStdinCount = seenPayloads.length;
-      const missingOriginRes = await runCliProc(["type", "g1e5", "-s", "cli1", "--stdin"], {
+      // 3. --stdin succeeds without --expect-origin and redacts output cleanly in CLI
+      const noOriginRes = await runCliProc(["type", "g1e5", "-s", "cli1", "--stdin"], {
         input: "TopSecretPass!\n",
         env: baseEnv
       });
-      assert.equal(missingOriginRes.code, 2);
-      assert.equal(JSON.parse(missingOriginRes.stderr).code, ERROR_CODES.INVALID_PARAMS);
-      assert.equal(seenPayloads.length, beforeStdinCount);
+      assert.equal(noOriginRes.code, 0, noOriginRes.stderr);
+      assert.deepEqual(JSON.parse(noOriginRes.stdout), { ok: true, tabId: 10, redacted: true });
+      const sentNoOrigin = seenPayloads.at(-1);
+      assert.equal(sentNoOrigin.method, "type");
+      assert.equal(sentNoOrigin.params.text, "TopSecretPass!");
+      assert.equal(sentNoOrigin.params.expectOrigin, undefined);
+      assert.equal(sentNoOrigin.params.redactResult, true);
 
       // 4. --stdin + --expect-origin strips single trailing newline & sets redactResult: true
       const okSecretRes = await runCliProc(

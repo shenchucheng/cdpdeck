@@ -44,7 +44,7 @@ Use either the **CDPDeck CLI (`cdpdeck`)** (backed by a persistent background Da
      - `cdpdeck record start -s <sid> [--format mp4|webm|gif|frames] [--max-duration 180] [--filename demo]`
      - `cdpdeck record status -s <sid>` / `cdpdeck record stop -s <sid>`
 4. **Zero-Plaintext Password Input with KeyVault**:
-   - Never inject plaintext secrets into tool arguments. Combine KeyVault `exec_with_secrets` (`stdin_secret_ref` or `env_map`) with `cdpdeck type --stdin` (or `--from-env`) **and mandatory `--expect-origin`**:
+   - Never inject plaintext secrets into tool arguments. Combine KeyVault `exec_with_secrets` (`stdin_secret_ref` or `env_map`) with `cdpdeck type --stdin` (or `--from-env`) **and optional (recommended) `--expect-origin`**:
      ```bash
      # via keyvault exec_with_secrets(stdin_secret_ref="ais_admin.password")
      cdpdeck type g1e5 -s <sid> --stdin --clear --expect-origin https://ais.dev.5codemonkey.com

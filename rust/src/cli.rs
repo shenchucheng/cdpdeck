@@ -980,13 +980,6 @@ fn run_inner(
             }
 
             if use_stdin || use_env {
-                let unsafe_allow = flags.get("unsafe-allow-any-origin").map(|v| v.as_bool()).unwrap_or(false);
-                if expect_origin.is_none() && !unsafe_allow {
-                    return Err(BridgeError::new(
-                        ErrorCode::INVALID_PARAMS,
-                        "Secret input via --stdin or --from-env requires --expect-origin <origin> (or explicit --unsafe-allow-any-origin).",
-                    ));
-                }
                 args_map.insert("redactResult".into(), json!(true));
                 if use_stdin {
                     let mut buf = Zeroizing::new(String::new());
@@ -1091,6 +1084,10 @@ fn run_inner(
         }
     };
 
+    let secret_redact = args_map
+        .get("redactResult")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let args_val = Value::Object(args_map);
     validate_tool_args(tool_name, &args_val)?;
     let bridge_method = resolve_bridge_method(tool_name, &args_val)
@@ -1108,7 +1105,13 @@ fn run_inner(
     )?;
     let res = peer.request(bridge_method, args_val, peer_timeout, ext_deadline);
     peer.close();
-    let result = res?;
+    let mut result = res?;
+    if secret_redact {
+        if let Some(obj) = result.as_object_mut() {
+            obj.remove("typedLength");
+            obj.insert("redacted".into(), json!(true));
+        }
+    }
 
     if tool_name == "screenshot" {
         if let Some(data_b64) = result.get("data").and_then(|v| v.as_str()) {
