@@ -4,7 +4,7 @@
  * Supports: macOS, native Linux, native Windows, and WSL -> Windows Chrome.
  *
  * Usage:
- *   node install.mjs [--target cdpdeck] [--port 19222] [--node <path>] [--mode both|cli|mcp] [--runtime auto|rust|node] [--service] [--json] [--native]
+ *   node install.mjs [--target cdpdeck] [--port 19222] [--node <path>] [--mode cli|both|mcp] [--runtime auto|rust|node] [--service] [--json] [--native]
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -21,7 +21,7 @@ function parseArgs(argv) {
     target: process.env.CDPDECK_TARGET_NAME || "cdpdeck",
     port: Number(process.env.CDPDECK_PORT || 19222),
     nodeBin: process.env.CDPDECK_NODE || "",
-    mode: process.env.CDPDECK_MODE || "both",
+    mode: process.env.CDPDECK_MODE || "cli",
     runtime: process.env.CDPDECK_RUNTIME || "auto",
     service: process.env.CDPDECK_SERVICE === "1",
     json: false,
@@ -685,7 +685,7 @@ async function main() {
         "  --target <name>           Deployment folder under home/USERPROFILE (default: cdpdeck)",
         "  --port <port>             Local WebSocket bridge port (default: 19222)",
         "  --node <path>             Override Node.js executable path",
-        "  --mode both|cli|mcp       Install CLI+Daemon, MCP, or both (default: both)",
+        "  --mode cli|both|mcp       Install CLI+Daemon (default), MCP, or both (default: cli)",
         "  --runtime auto|rust|node  Choose Rust single-binary or Node.js runtime (default: auto)",
         "  --service                 Register current-user autostart Daemon service after install",
         "  --native                  Force native Linux install even when running inside WSL",

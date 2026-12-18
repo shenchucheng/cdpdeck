@@ -47,7 +47,7 @@ cdpdeck CLI (Rust 单二进制或 cli.mjs) ──┐
 | `rust/` & `bin/` | Rust 单二进制后端源码及预编译产物（`bin/cdpdeck` Linux ELF 与 `bin/cdpdeck.exe` Windows PE），内置 `cli`、`daemon`、`hub`、`mcp`、`recorder`、`ws`、`auth` |
 | `server/` | 零依赖 Node.js 回退后端（`--runtime node` 时使用）及测试基线 |
 | `extension/` | Chrome MV3 扩展源码（`background.js`、`content.js`、`popup.html`/`popup.js`、`manifest.json` 及 `lib/` 归属/锁/策略/退避模块） |
-| `install.mjs` / `install.sh` | 跨平台安装器（支持 `--mode both\|cli\|mcp`、`--runtime auto\|rust\|node`、`--service`，安装 `cdpdeck` 命令、配对 `token` 与可选用户级自启服务；支持热升级防锁） |
+| `install.mjs` / `install.sh` | 跨平台安装器（默认 `--mode cli`，支持 `--mode cli\|both\|mcp`、`--runtime auto\|rust\|node`、`--service`，安装 `cdpdeck` 命令、配对 `token` 与可选用户级自启服务；支持热升级防锁） |
 | `skills/cdpdeck/` | 配套 Agent Skill 说明文档（`SKILL.md`） |
 | `tools/` | 固定扩展 ID 派生与公钥工具（`ext-id.mjs`、`gen-key.mjs`） |
 | `tests/` & `evals/` | 自动化单元测试（`npm test`）与隔离真机 Chrome Live E2E 测试套件（`npm run test:e2e`） |
@@ -75,22 +75,24 @@ cdpdeck CLI (Rust 单二进制或 cli.mjs) ──┐
    ```bash
    node install.mjs --json
    ```
-   - 该命令会自动识别 **macOS / 原生 Linux / 原生 Windows / WSL → Windows Chrome**，生成受当前用户独占权限保护的 32 字节配对 `token`，部署 `extension/` 与 `server/`，并在仓库根目录生成 `mcp_config.json`。
-   - 返回 JSON 包含 `platform`、`extensionDir`、`port`、`extensionId`（固定为 `mmdegpmpnimlccajofokjlammaegafpo`）与 `mcpServer: { command, args }`。
-   - 如需自定义端口（默认 `19222`）、部署目录名（默认 `cdpdeck`）、运行模式或运行时，可传 `--port <port>` / `--target <name>` / `--mode both|cli|mcp` / `--runtime auto|rust|node` / `--service`（`auto` 优先部署 `bin/` 下的 Rust 单二进制，缺失时自动回退 Node.js；`--service` 额外注册当前用户级开机常驻 Daemon）；在 WSL 中若希望控制 Linux 本机 Chrome 而非 Windows Chrome，传 `--native`。
-4. **接入当前客户端的 MCP 配置**：
-   - **Antigravity**：已在 `~/.gemini/config/plugins/cdpdeck/mcp_config.json` 自动生成，启用/重载 `cdpdeck` 插件即可。
-   - **其他客户端**（Claude Code / Cursor / Codex / Gemini CLI）：将返回 JSON 中的 `mcpServer` 写入对应客户端的 MCP 配置文件，例如：
-     ```json
-     {
-       "mcpServers": {
-         "cdpdeck": {
-           "command": "<mcpServer.command>",
-           "args": ["<mcpServer.args[0]>"]
+   - 该命令会自动识别 **macOS / 原生 Linux / 原生 Windows / WSL → Windows Chrome**，生成受当前用户独占权限保护的 32 字节配对 `token`，部署 `extension/`、`bin/` 与 `server/`，并默认采用纯 **CLI + 常驻 Daemon** 模式（安装 `~/.local/bin/cdpdeck`，零 MCP 上下文 Token 占用）。
+   - 返回 JSON 包含 `platform`、`mode`（默认 `cli`）、`extensionDir`、`cliBin`、`port` 与 `extensionId`（固定为 `mmdegpmpnimlccajofokjlammaegafpo`）。
+   - 如需自定义端口（默认 `19222`）、部署目录名（默认 `cdpdeck`）、安装模式或运行时，可传 `--port <port>` / `--target <name>` / `--mode cli|both|mcp` / `--runtime auto|rust|node` / `--service`（默认 `cli`；若需要 `mcp_config.json`，可传 `--mode both` 或 `--mode mcp`；`--service` 额外注册当前用户级开机常驻 Daemon）；在 WSL 中若希望控制 Linux 本机 Chrome 而非 Windows Chrome，传 `--native`。
+4. **按需启用客户端接入**：
+   - **默认 CLI 模式（推荐）**：`~/.local/bin/cdpdeck` 与配套 `skills/cdpdeck/SKILL.md` 已就绪，直接在对话或终端调用 `cdpdeck` 即可，无需额外配置或重启 MCP 客户端。
+   - **若显式传了 `--mode both` / `--mode mcp`**：
+     - **Antigravity**：已在 `~/.gemini/config/plugins/cdpdeck/mcp_config.json` 自动生成，启用/重载 `cdpdeck` 插件即可。
+     - **其他无 Bash 客户端**（Claude Desktop 等）：将返回 JSON 中的 `mcpServer` 写入对应客户端的 MCP 配置文件，例如：
+       ```json
+       {
+         "mcpServers": {
+           "cdpdeck": {
+             "command": "<mcpServer.command>",
+             "args": ["<mcpServer.args[0]>"]
+           }
          }
        }
-     }
-     ```
+       ```
 5. **引导用户完成 Chrome 扩展加载并验通**：
    - 告诉用户打开 Chrome → 访问 `chrome://extensions/` → 打开右上角 **开发者模式** → 点击 **加载未打包的扩展程序** → 选择 JSON 返回的 `extensionDir` 路径（例如 `C:\Users\<USER>\cdpdeck\extension` 或 `~/cdpdeck/extension`）。
    - 确认 Chrome 工具栏上的 CDPDeck 图标显示绿色 **`ON`** 徽章。
@@ -117,7 +119,7 @@ node install.mjs
 
 3. **在 Chrome 中加载扩展**：
    - 打开 `chrome://extensions/` → 开启 **开发者模式** → 点击 **加载未打包的扩展程序** → 选择终端打印出来的 `extension` 目录（例如 `~/cdpdeck/extension` 或 `C:\Users\<USER>\cdpdeck\extension`）。
-   - 将生成的 `mcp_config.json` 中的 `mcpServers` 配置添加到你的 MCP 客户端，重启客户端即可使用。
+   - 安装完成后可直接在终端或 AI 助手中使用 `cdpdeck` CLI；若需要接入 MCP 客户端，改用 `node install.mjs --mode both` 生成 `mcp_config.json` 后重启客户端即可。
 
 > 兼容说明：原有的 WSL 专用脚本 `CDPDECK_TARGET_NAME=cdpdeck bash install.sh` 依然保留，`node install.mjs` 在 WSL 环境下会自动调用它。
 

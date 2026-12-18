@@ -364,7 +364,9 @@ if (( swap_failed == 0 )); then
 fi
 
 # Generate repo mcp_config.json atomically BEFORE removing .old backups (unless CDPDECK_MODE=cli)
-if (( swap_failed == 0 )) && [[ "${CDPDECK_MODE:-both}" != "cli" ]]; then
+if (( swap_failed == 0 )) && [[ "${CDPDECK_MODE:-cli}" == "cli" ]]; then
+  rm -f "${SCRIPT_DIR}/mcp_config.json"
+elif (( swap_failed == 0 )) && [[ "${CDPDECK_MODE:-cli}" != "cli" ]]; then
   if ! TMP_MCP_CONFIG="$(mktemp "${SCRIPT_DIR}/.mcp_config.json.tmp.XXXXXX")"; then
     swap_failed=1
   elif [[ "${EFFECTIVE_RUNTIME}" == "rust" ]]; then
@@ -431,7 +433,7 @@ echo "  Bridge port:   127.0.0.1:${PORT}"
 echo "  Extension ID:  ${EXT_ID}"
 echo "  1. Open Chrome -> chrome://extensions/ -> Enable Developer mode -> Load unpacked:"
 echo "     ${WIN_TARGET}\\extension"
-if [[ "${CDPDECK_MODE:-both}" != "cli" ]]; then
+if [[ "${CDPDECK_MODE:-cli}" != "cli" ]]; then
   echo "  2. Generated plugin MCP config:"
   echo "     ${SCRIPT_DIR}/mcp_config.json"
   echo "  3. Restart your MCP client to activate."
