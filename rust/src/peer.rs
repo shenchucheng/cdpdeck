@@ -21,6 +21,50 @@ pub struct HealthResult {
     pub protocol: Option<u64>,
 }
 
+fn is_chunked_header(head: &str) -> bool {
+    head.lines().any(|line| {
+        if let Some((name, val)) = line.split_once(':') {
+            name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && val.to_ascii_lowercase().contains("chunked")
+        } else {
+            false
+        }
+    })
+}
+
+pub fn decode_http_body(head: &str, body: &str) -> String {
+    if !is_chunked_header(head) {
+        return body.trim().to_string();
+    }
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    let mut out = Vec::new();
+    while i < bytes.len() {
+        let Some(rel_end) = bytes[i..].windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_line = std::str::from_utf8(&bytes[i..i + rel_end]).unwrap_or("");
+        let hex_part = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(chunk_len) = usize::from_str_radix(hex_part, 16) else {
+            break;
+        };
+        i += rel_end + 2;
+        if chunk_len == 0 {
+            break;
+        }
+        if i + chunk_len > bytes.len() {
+            out.extend_from_slice(&bytes[i..]);
+            break;
+        }
+        out.extend_from_slice(&bytes[i..i + chunk_len]);
+        i += chunk_len;
+        if i + 2 <= bytes.len() && &bytes[i..i + 2] == b"\r\n" {
+            i += 2;
+        }
+    }
+    String::from_utf8_lossy(&out).trim().to_string()
+}
+
 pub fn check_hub_health(host: &str, port: u16, timeout_ms: u64) -> HealthResult {
     let Ok(addr) = format!("{host}:{port}").parse::<std::net::SocketAddr>() else {
         return HealthResult {
@@ -63,7 +107,8 @@ pub fn check_hub_health(host: &str, port: u16, timeout_ms: u64) -> HealthResult 
             protocol: None,
         };
     }
-    if let Ok(parsed) = serde_json::from_str::<Value>(body.trim()) {
+    let decoded = decode_http_body(head, body);
+    if let Ok(parsed) = serde_json::from_str::<Value>(&decoded) {
         if parsed.get("ok").and_then(|v| v.as_bool()) == Some(true)
             && parsed.get("service").and_then(|v| v.as_str()) == Some("cdpdeck")
         {
@@ -303,5 +348,25 @@ impl PeerClient {
 
     pub fn close(&self) {
         self.handle.close(1000, "done");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_plain_and_chunked_health_bodies() {
+        let plain_head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 44";
+        let plain_body = "{\"ok\":true,\"service\":\"cdpdeck\",\"protocol\":2}";
+        assert_eq!(decode_http_body(plain_head, plain_body), plain_body);
+
+        let chunked_head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked";
+        let chunked_body = "2c\r\n{\"ok\":true,\"service\":\"cdpdeck\",\"protocol\":2}\r\n0\r\n\r\n";
+        assert_eq!(decode_http_body(chunked_head, chunked_body), plain_body);
+
+        let multi_head = "HTTP/1.1 200 OK\r\ntransfer-encoding: gzip, chunked";
+        let multi_body = "15;ext=1\r\n{\"ok\":true,\"service\":\r\n17\r\n\"cdpdeck\",\"protocol\":2}\r\n0\r\n\r\n";
+        assert_eq!(decode_http_body(multi_head, multi_body), plain_body);
     }
 }

@@ -296,6 +296,17 @@ if (Test-Path $path) {
     }
 }
 
+fn attach_legacy_hub_fields(val: &mut Value, st: &Value) {
+    if st.get("legacyHub").and_then(|v| v.as_bool()) == Some(true) {
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("legacyHub".into(), json!(true));
+            if let Some(note) = st.get("note") {
+                obj.insert("note".into(), note.clone());
+            }
+        }
+    }
+}
+
 fn run_windows_service(
     action: &str,
     config_override: Option<&Path>,
@@ -339,7 +350,7 @@ Set-ItemProperty -Path $path -Name $env:CDPDECK_SVC_NAME -Value $env:CDPDECK_SVC
 
             ensure_daemon_running(ctx, 5000)?;
             let st = run_daemon_command(Some("status"), config_override, ctx)?;
-            Ok(json!({
+            let mut out = json!({
                 "ok": true,
                 "installed": true,
                 "backend": backend,
@@ -352,7 +363,9 @@ Set-ItemProperty -Path $path -Name $env:CDPDECK_SVC_NAME -Value $env:CDPDECK_SVC
                 "extensionConnected": st.get("extensionConnected").and_then(|v| v.as_bool()).unwrap_or(false),
                 "host": ctx.cfg.host,
                 "port": ctx.cfg.port
-            }))
+            });
+            attach_legacy_hub_fields(&mut out, &st);
+            Ok(out)
         }
         "uninstall" => {
             let script = r#"
@@ -389,7 +402,7 @@ if (Test-Path $path) {
             let launcher_exists = launcher_local.exists();
             let installed = reg_val.is_some() && launcher_exists;
             let st = run_daemon_command(Some("status"), config_override, ctx)?;
-            Ok(json!({
+            let mut out = json!({
                 "ok": true,
                 "installed": installed,
                 "backend": backend,
@@ -403,7 +416,9 @@ if (Test-Path $path) {
                 "extensionConnected": st.get("extensionConnected").and_then(|v| v.as_bool()).unwrap_or(false),
                 "host": ctx.cfg.host,
                 "port": ctx.cfg.port
-            }))
+            });
+            attach_legacy_hub_fields(&mut out, &st);
+            Ok(out)
         }
         _ => Err(BridgeError::new(
             ErrorCode::INVALID_PARAMS,
