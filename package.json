@@ -1,6 +1,6 @@
 {
   "name": "cdpdeck",
-  "version": "0.2.0-dev",
+  "version": "0.2.0",
   "description": "Control your daily Chrome browser in the background via authenticated local CDP & MCP with per-conversation Tab Group isolation",
   "type": "module",
   "license": "MIT",

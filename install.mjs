@@ -137,7 +137,7 @@ function installViaWsl(opts) {
   const extId = execFileSync(process.execPath, [path.join(SCRIPT_DIR, "tools", "ext-id.mjs"), path.join(SCRIPT_DIR, "extension", "manifest.json")], {
     encoding: "utf8"
   }).trim();
-  const pluginVersion = JSON.parse(fs.readFileSync(path.join(SCRIPT_DIR, "plugin.json"), "utf8")).version || "0.1.0";
+  const pluginVersion = JSON.parse(fs.readFileSync(path.join(SCRIPT_DIR, "plugin.json"), "utf8")).version || "0.2.0";
   const serverEntry = mcpConfig.mcpServers.browser.args[0];
   const targetDir = serverEntry.replace(/\\server\\index\.mjs$/i, "");
   const extensionDir = `${targetDir}\\extension`;
@@ -213,7 +213,7 @@ function installNative(opts) {
     [path.join(SCRIPT_DIR, "tools", "ext-id.mjs"), path.join(SCRIPT_DIR, "extension", "manifest.json")],
     { encoding: "utf8" }
   ).trim();
-  const pluginVersion = JSON.parse(fs.readFileSync(path.join(SCRIPT_DIR, "plugin.json"), "utf8")).version || "0.1.0";
+  const pluginVersion = JSON.parse(fs.readFileSync(path.join(SCRIPT_DIR, "plugin.json"), "utf8")).version || "0.2.0";
 
   // Stage extension/ and server/
   const stageDir = fs.mkdtempSync(path.join(targetDir, ".stage-"));
