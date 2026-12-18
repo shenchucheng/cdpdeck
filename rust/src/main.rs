@@ -9,6 +9,7 @@ mod mcp;
 mod peer;
 mod protocol;
 mod recorder;
+mod service;
 mod ws;
 
 fn main() {

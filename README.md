@@ -47,7 +47,7 @@ cdpdeck CLI (Rust 单二进制或 cli.mjs) ──┐
 | `rust/` & `bin/` | Rust 单二进制后端源码及预编译产物（`bin/cdpdeck` Linux ELF 与 `bin/cdpdeck.exe` Windows PE），内置 `cli`、`daemon`、`hub`、`mcp`、`recorder`、`ws`、`auth` |
 | `server/` | 零依赖 Node.js 回退后端（`--runtime node` 时使用）及测试基线 |
 | `extension/` | Chrome MV3 扩展源码（`background.js`、`content.js`、`popup.html`/`popup.js`、`manifest.json` 及 `lib/` 归属/锁/策略/退避模块） |
-| `install.mjs` / `install.sh` | 跨平台安装器（支持 `--mode both\|cli\|mcp`、`--runtime auto\|rust\|node`，安装 `cdpdeck` 命令、配对 `token` 与可选 `mcp_config.json`） |
+| `install.mjs` / `install.sh` | 跨平台安装器（支持 `--mode both\|cli\|mcp`、`--runtime auto\|rust\|node`、`--service`，安装 `cdpdeck` 命令、配对 `token` 与可选用户级自启服务；支持热升级防锁） |
 | `skills/cdpdeck/` | 配套 Agent Skill 说明文档（`SKILL.md`） |
 | `tools/` | 固定扩展 ID 派生与公钥工具（`ext-id.mjs`、`gen-key.mjs`） |
 | `tests/` & `evals/` | 自动化单元测试（`npm test`）与隔离真机 Chrome Live E2E 测试套件（`npm run test:e2e`） |
@@ -77,7 +77,7 @@ cdpdeck CLI (Rust 单二进制或 cli.mjs) ──┐
    ```
    - 该命令会自动识别 **macOS / 原生 Linux / 原生 Windows / WSL → Windows Chrome**，生成受当前用户独占权限保护的 32 字节配对 `token`，部署 `extension/` 与 `server/`，并在仓库根目录生成 `mcp_config.json`。
    - 返回 JSON 包含 `platform`、`extensionDir`、`port`、`extensionId`（固定为 `mmdegpmpnimlccajofokjlammaegafpo`）与 `mcpServer: { command, args }`。
-   - 如需自定义端口（默认 `19222`）、部署目录名（默认 `cdpdeck`）、运行模式或运行时，可传 `--port <port>` / `--target <name>` / `--mode both|cli|mcp` / `--runtime auto|rust|node`（`auto` 优先部署 `bin/` 下的 Rust 单二进制，缺失时自动回退 Node.js）；在 WSL 中若希望控制 Linux 本机 Chrome 而非 Windows Chrome，传 `--native`。
+   - 如需自定义端口（默认 `19222`）、部署目录名（默认 `cdpdeck`）、运行模式或运行时，可传 `--port <port>` / `--target <name>` / `--mode both|cli|mcp` / `--runtime auto|rust|node` / `--service`（`auto` 优先部署 `bin/` 下的 Rust 单二进制，缺失时自动回退 Node.js；`--service` 额外注册当前用户级开机常驻 Daemon）；在 WSL 中若希望控制 Linux 本机 Chrome 而非 Windows Chrome，传 `--native`。
 4. **接入当前客户端的 MCP 配置**：
    - **Antigravity**：已在 `~/.gemini/config/plugins/cdpdeck/mcp_config.json` 自动生成，启用/重载 `cdpdeck` 插件即可。
    - **其他客户端**（Claude Code / Cursor / Codex / Gemini CLI）：将返回 JSON 中的 `mcpServer` 写入对应客户端的 MCP 配置文件，例如：
@@ -159,6 +159,7 @@ node install.mjs
 安装后可在终端直接调用 `cdpdeck`（首次运行自动在后台拉起常驻 Daemon，`cdpdeck mcp` 可作为 MCP stdio 入口）：
 ```bash
 cdpdeck daemon status
+cdpdeck service install    # 可选：注册当前用户级开机自启服务（卸载用 cdpdeck service uninstall）
 cdpdeck open https://example.com -s demo --title "调试"
 cdpdeck snapshot -s demo --format text
 cdpdeck click g1e3 -s demo

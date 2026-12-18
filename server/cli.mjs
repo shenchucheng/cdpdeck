@@ -16,6 +16,7 @@ import {
 } from "./protocol.mjs";
 import { checkHubHealth, connectOneShotPeer } from "./peer-client.mjs";
 import { runMcpServer } from "./index.mjs";
+import { buildWslEnv, runServiceCommand } from "./service.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REF_RE = /^@?(g\d+e\d+)$/;
@@ -192,6 +193,7 @@ Global Options:
 
 Commands:
   daemon status|start|stop|restart
+  service install|uninstall|status [--keep-running]
   mcp                      Run stdio MCP server (backed by shared Hub/Daemon)
 
   open <url> [--title T] [--active]
@@ -341,13 +343,19 @@ function readAllStdin() {
   });
 }
 
+function wslPowerShellExe() {
+  const p = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
+  return fs.existsSync(p) ? p : "powershell.exe";
+}
+
 function spawnDetachedDaemon(ctx) {
   if (ctx.isWslToWindows && ctx.meta?.winNodeBin && ctx.meta?.winDaemonEntry) {
     const psCmd =
       "Start-Process -WindowStyle Hidden -FilePath $env:CDPDECK_WIN_NODE -ArgumentList @($env:CDPDECK_WIN_DAEMON)";
-    execFileSync("powershell.exe", ["-NoProfile", "-Command", psCmd], {
+    execFileSync(wslPowerShellExe(), ["-NoProfile", "-Command", psCmd], {
       env: {
         ...process.env,
+        WSLENV: buildWslEnv(process.env.WSLENV, ["CDPDECK_WIN_NODE", "CDPDECK_WIN_DAEMON"]),
         CDPDECK_WIN_NODE: ctx.meta.winNodeBin,
         CDPDECK_WIN_DAEMON: ctx.meta.winDaemonEntry
       },
@@ -510,6 +518,16 @@ async function runCli(argv) {
 
   if (cmd === "daemon") {
     const res = await runDaemonCommand(positionals[1], ctx);
+    process.stdout.write(JSON.stringify(res, null, flags.pretty ? 2 : 0) + "\n");
+    return 0;
+  }
+
+  if (cmd === "service") {
+    const res = await runServiceCommand(positionals[1], ctx, {
+      keepRunning: Boolean(flags["keep-running"]),
+      ensureDaemonRunning,
+      runDaemonCommand
+    });
     process.stdout.write(JSON.stringify(res, null, flags.pretty ? 2 : 0) + "\n");
     return 0;
   }

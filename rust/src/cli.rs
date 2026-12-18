@@ -4,6 +4,7 @@ use crate::errors::{BridgeError, ErrorCode};
 use crate::mcp::run_mcp_server;
 use crate::peer::{check_hub_health, PeerClient};
 use crate::protocol::{budget_for, resolve_bridge_method, validate_expect_origin, validate_tool_args};
+use crate::service::{build_wslenv, run_service_command};
 use crate::ws::now_ms;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use rand::rngs::OsRng;
@@ -22,18 +23,18 @@ use zeroize::Zeroizing;
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-struct ClientMeta {
-    platform: Option<String>,
-    config_path: Option<String>,
-    win_daemon_exe: Option<String>,
-    win_daemon_entry: Option<String>,
-    win_node_bin: Option<String>,
+pub(crate) struct ClientMeta {
+    pub(crate) platform: Option<String>,
+    pub(crate) config_path: Option<String>,
+    pub(crate) win_daemon_exe: Option<String>,
+    pub(crate) win_daemon_entry: Option<String>,
+    pub(crate) win_node_bin: Option<String>,
 }
 
-struct ClientContext {
-    cfg: ServerConfig,
-    meta: Option<ClientMeta>,
-    is_wsl_to_windows: bool,
+pub(crate) struct ClientContext {
+    pub(crate) cfg: ServerConfig,
+    pub(crate) meta: Option<ClientMeta>,
+    pub(crate) is_wsl_to_windows: bool,
 }
 
 fn default_client_config_path() -> Option<PathBuf> {
@@ -284,6 +285,7 @@ Global Options:\n\
   -v, --version            Show version\n\n\
 Commands:\n\
   daemon status|start|stop|restart\n\
+  service install|uninstall|status [--keep-running]\n\
   mcp                      Run stdio MCP server (backed by shared Hub/Daemon)\n\n\
   open <url> [--title T] [--active]\n\
   tab list [--all]\n\
@@ -449,12 +451,23 @@ fn resolve_session_id(flags: &HashMap<String, FlagVal>) -> Result<String, Bridge
     ))
 }
 
+fn wsl_powershell_exe() -> &'static str {
+    let p = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
+    if Path::new(p).exists() {
+        p
+    } else {
+        "powershell.exe"
+    }
+}
+
 fn spawn_detached_daemon(ctx: &ClientContext) -> Result<(), BridgeError> {
     if ctx.is_wsl_to_windows {
+        let existing_wslenv = env::var("WSLENV").ok();
         if let Some(ref win_exe) = ctx.meta.as_ref().and_then(|m| m.win_daemon_exe.clone()) {
             let ps_cmd = "Start-Process -WindowStyle Hidden -FilePath $env:CDPDECK_WIN_DAEMON -ArgumentList @('daemon','run')";
-            let st = Command::new("powershell.exe")
+            let st = Command::new(wsl_powershell_exe())
                 .args(["-NoProfile", "-Command", ps_cmd])
+                .env("WSLENV", build_wslenv(existing_wslenv.as_deref(), &["CDPDECK_WIN_DAEMON"]))
                 .env("CDPDECK_WIN_DAEMON", win_exe)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -474,8 +487,12 @@ fn spawn_detached_daemon(ctx: &ClientContext) -> Result<(), BridgeError> {
             ctx.meta.as_ref().and_then(|m| m.win_daemon_entry.as_ref()),
         ) {
             let ps_cmd = "Start-Process -WindowStyle Hidden -FilePath $env:CDPDECK_WIN_NODE -ArgumentList @($env:CDPDECK_WIN_DAEMON)";
-            let st = Command::new("powershell.exe")
+            let st = Command::new(wsl_powershell_exe())
                 .args(["-NoProfile", "-Command", ps_cmd])
+                .env(
+                    "WSLENV",
+                    build_wslenv(existing_wslenv.as_deref(), &["CDPDECK_WIN_NODE", "CDPDECK_WIN_DAEMON"]),
+                )
                 .env("CDPDECK_WIN_NODE", win_node)
                 .env("CDPDECK_WIN_DAEMON", win_entry)
                 .stdin(Stdio::null())
@@ -523,7 +540,7 @@ fn spawn_detached_daemon(ctx: &ClientContext) -> Result<(), BridgeError> {
     Ok(())
 }
 
-fn ensure_daemon_running(ctx: &ClientContext, wait_ms: u64) -> Result<(), BridgeError> {
+pub(crate) fn ensure_daemon_running(ctx: &ClientContext, wait_ms: u64) -> Result<(), BridgeError> {
     if check_hub_health(&ctx.cfg.host, ctx.cfg.port, 800).ok {
         return Ok(());
     }
@@ -554,7 +571,7 @@ fn ensure_daemon_running(ctx: &ClientContext, wait_ms: u64) -> Result<(), Bridge
     ))
 }
 
-fn run_daemon_command(subcmd: Option<&str>, config_override: Option<&Path>, ctx: &ClientContext) -> Result<Value, BridgeError> {
+pub(crate) fn run_daemon_command(subcmd: Option<&str>, config_override: Option<&Path>, ctx: &ClientContext) -> Result<Value, BridgeError> {
     let action = subcmd.unwrap_or("status");
     match action {
         "run" => {
@@ -718,6 +735,14 @@ fn run_inner(
     if cmd == "daemon" {
         let sub = positionals.get(1).map(|s| s.as_str());
         let res = run_daemon_command(sub, config_override_path, &ctx)?;
+        print_json(&res, pretty);
+        return Ok(0);
+    }
+
+    if cmd == "service" {
+        let sub = positionals.get(1).map(|s| s.as_str());
+        let keep_running = flags.get("keep-running").map(|v| v.as_bool()).unwrap_or(false);
+        let res = run_service_command(sub, config_override_path, &ctx, keep_running)?;
         print_json(&res, pretty);
         return Ok(0);
     }

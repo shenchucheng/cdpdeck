@@ -4,7 +4,7 @@
  * Supports: macOS, native Linux, native Windows, and WSL -> Windows Chrome.
  *
  * Usage:
- *   node install.mjs [--target cdpdeck] [--port 19222] [--node <path>] [--mode both|cli|mcp] [--runtime auto|rust|node] [--json] [--native]
+ *   node install.mjs [--target cdpdeck] [--port 19222] [--node <path>] [--mode both|cli|mcp] [--runtime auto|rust|node] [--service] [--json] [--native]
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -23,6 +23,7 @@ function parseArgs(argv) {
     nodeBin: process.env.CDPDECK_NODE || "",
     mode: process.env.CDPDECK_MODE || "both",
     runtime: process.env.CDPDECK_RUNTIME || "auto",
+    service: process.env.CDPDECK_SERVICE === "1",
     json: false,
     native: false,
     help: false
@@ -31,6 +32,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === "--json") opts.json = true;
     else if (a === "--native") opts.native = true;
+    else if (a === "--service") opts.service = true;
     else if (a === "-h" || a === "--help") opts.help = true;
     else if (a === "--target" && i + 1 < argv.length) opts.target = argv[++i];
     else if (a.startsWith("--target=")) opts.target = a.slice("--target=".length);
@@ -235,7 +237,34 @@ function hardenFilePermissions(filePath) {
   }
 }
 
-function installViaWsl(opts) {
+async function isHubRunning(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(600) });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Boolean(data?.ok && data?.service === "cdpdeck");
+  } catch {
+    return false;
+  }
+}
+
+function runPostInstallCli({ runtime, cliInfo, wslTargetDir, serverEntryDir, configPath, args }) {
+  const cliArgs = [...args, ...(cliInfo ? [] : ["--config", configPath])];
+  if (runtime === "rust") {
+    const bin = cliInfo?.cliBin && process.platform !== "win32"
+      ? cliInfo.cliBin
+      : path.join(serverEntryDir, "..", "bin", process.platform === "win32" ? "cdpdeck.exe" : "cdpdeck");
+    const useBin = fs.existsSync(bin) ? bin : path.join(SCRIPT_DIR, "bin", process.platform === "win32" ? "cdpdeck.exe" : "cdpdeck");
+    const out = execFileSync(useBin, cliArgs, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return JSON.parse(out.trim());
+  }
+  const nodeCli = path.join(wslTargetDir ? path.join(wslTargetDir, "server") : serverEntryDir, "cli.mjs");
+  const out = execFileSync(process.execPath, [nodeCli, ...cliArgs], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return JSON.parse(out.trim());
+}
+
+async function installViaWsl(opts) {
+  const wasRunning = await isHubRunning(opts.port);
   const effectiveRuntime = resolveEffectiveRuntime(opts, "wsl");
   const env = {
     ...process.env,
@@ -294,6 +323,30 @@ function installViaWsl(opts) {
     });
   }
 
+  let serviceResult = null;
+  let daemonRestarted = false;
+  const wslConfigPath = path.join(wslTargetDir, "server", "config.json");
+  if (opts.service) {
+    serviceResult = runPostInstallCli({
+      runtime: effectiveRuntime,
+      cliInfo,
+      wslTargetDir,
+      serverEntryDir: path.join(SCRIPT_DIR, "server"),
+      configPath: wslConfigPath,
+      args: ["service", "install"]
+    });
+  } else if (wasRunning) {
+    runPostInstallCli({
+      runtime: effectiveRuntime,
+      cliInfo,
+      wslTargetDir,
+      serverEntryDir: path.join(SCRIPT_DIR, "server"),
+      configPath: wslConfigPath,
+      args: ["daemon", "start"]
+    });
+    daemonRestarted = true;
+  }
+
   if (opts.json) {
     process.stdout.write(
       JSON.stringify(
@@ -312,7 +365,9 @@ function installViaWsl(opts) {
           extensionId: extId,
           mcpConfigPath: opts.mode === "cli" ? null : mcpConfigPath,
           ...(mcpConfig ? { mcpServer: mcpConfig.mcpServers.browser } : {}),
-          ...(cliInfo ? { cliBin: cliInfo.cliBin, clientConfigPath: cliInfo.clientConfigPath } : {})
+          ...(cliInfo ? { cliBin: cliInfo.cliBin, clientConfigPath: cliInfo.clientConfigPath } : {}),
+          ...(serviceResult ? { service: serviceResult } : {}),
+          ...(daemonRestarted ? { daemonRestarted: true } : {})
         },
         null,
         2
@@ -325,10 +380,15 @@ function installViaWsl(opts) {
       console.log(`  CLI binary:    ${cliInfo.cliBin}`);
       console.log(`  Client config: ${cliInfo.clientConfigPath}`);
     }
+    if (serviceResult) {
+      console.log(`  Service:       installed (${serviceResult.backend}, name=${serviceResult.name})`);
+    } else if (daemonRestarted) {
+      console.log("  Daemon:        restarted cleanly after upgrade");
+    }
   }
 }
 
-function installNative(opts) {
+async function installNative(opts) {
   const platformName = process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux";
   const effectiveRuntime = resolveEffectiveRuntime(opts, platformName);
   const nodeBin = opts.nodeBin || process.execPath;
@@ -339,6 +399,22 @@ function installNative(opts) {
   const resolvedTarget = path.resolve(targetDir);
   if (path.dirname(resolvedTarget) !== resolvedHome) {
     throw new Error(`Resolved target '${resolvedTarget}' escapes home directory '${resolvedHome}'.`);
+  }
+
+  const wasRunning = await isHubRunning(opts.port);
+  const existingCfg = path.join(targetDir, "server", "config.json");
+  if (wasRunning && fs.existsSync(existingCfg)) {
+    try {
+      execFileSync(process.execPath, [path.join(SCRIPT_DIR, "server", "cli.mjs"), "--config", existingCfg, "daemon", "stop"], {
+        env: { ...process.env, CDPDECK_CLIENT_CONFIG: "/nonexistent" },
+        stdio: "ignore"
+      });
+    } catch {
+      // best effort
+    }
+    if (process.platform === "win32") {
+      await new Promise((r) => setTimeout(r, 400));
+    }
   }
 
   fs.mkdirSync(targetDir, { recursive: true });
@@ -493,6 +569,28 @@ function installNative(opts) {
       });
     }
 
+    let serviceResult = null;
+    let daemonRestarted = false;
+    const nativeCfgPath = path.join(srvLive, "config.json");
+    if (opts.service) {
+      serviceResult = runPostInstallCli({
+        runtime: effectiveRuntime,
+        cliInfo,
+        serverEntryDir: srvLive,
+        configPath: nativeCfgPath,
+        args: ["service", "install"]
+      });
+    } else if (wasRunning) {
+      runPostInstallCli({
+        runtime: effectiveRuntime,
+        cliInfo,
+        serverEntryDir: srvLive,
+        configPath: nativeCfgPath,
+        args: ["daemon", "start"]
+      });
+      daemonRestarted = true;
+    }
+
     if (opts.json) {
       process.stdout.write(
         JSON.stringify(
@@ -511,7 +609,9 @@ function installNative(opts) {
             extensionId: extId,
             mcpConfigPath: opts.mode === "cli" ? null : mcpConfigPath,
             ...(opts.mode === "cli" ? {} : { mcpServer }),
-            ...(cliInfo ? { cliBin: cliInfo.cliBin, clientConfigPath: cliInfo.clientConfigPath } : {})
+            ...(cliInfo ? { cliBin: cliInfo.cliBin, clientConfigPath: cliInfo.clientConfigPath } : {}),
+            ...(serviceResult ? { service: serviceResult } : {}),
+            ...(daemonRestarted ? { daemonRestarted: true } : {})
           },
           null,
           2
@@ -532,6 +632,11 @@ function installNative(opts) {
         console.log(`  CLI binary:    ${cliInfo.cliBin}`);
         console.log(`  Client config: ${cliInfo.clientConfigPath}`);
       }
+      if (serviceResult) {
+        console.log(`  Service:       installed (${serviceResult.backend}, name=${serviceResult.name})`);
+      } else if (daemonRestarted) {
+        console.log("  Daemon:        restarted cleanly after upgrade");
+      }
       console.log("  3. Reload the Chrome extension and start using `cdpdeck` or your MCP client.");
     }
   } catch (err) {
@@ -547,7 +652,7 @@ function installNative(opts) {
   }
 }
 
-function main() {
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
     console.log(
@@ -558,29 +663,28 @@ function main() {
         "  node install.mjs [options]",
         "",
         "Options:",
-        "  --target <name>       Deployment folder under home/USERPROFILE (default: cdpdeck)",
-        "  --port <port>         Local WebSocket bridge port (default: 19222)",
+        "  --target <name>           Deployment folder under home/USERPROFILE (default: cdpdeck)",
+        "  --port <port>             Local WebSocket bridge port (default: 19222)",
         "  --node <path>             Override Node.js executable path",
         "  --mode both|cli|mcp       Install CLI+Daemon, MCP, or both (default: both)",
         "  --runtime auto|rust|node  Choose Rust single-binary or Node.js runtime (default: auto)",
+        "  --service                 Register current-user autostart Daemon service after install",
         "  --native                  Force native Linux install even when running inside WSL",
-        "  --json            Print machine-readable JSON result (for AI agents)",
-        "  -h, --help        Show this help"
+        "  --json                    Print machine-readable JSON result (for AI agents)",
+        "  -h, --help                Show this help"
       ].join("\n")
     );
     return;
   }
   validateOptions(opts);
   if (!opts.native && isWslWithWindowsInterop()) {
-    installViaWsl(opts);
+    await installViaWsl(opts);
   } else {
-    installNative(opts);
+    await installNative(opts);
   }
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(`Error: ${err?.message || err}`);
   process.exit(1);
-}
+});

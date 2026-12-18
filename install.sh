@@ -312,6 +312,23 @@ rollback_swap() {
   return 0
 }
 
+# If an existing daemon is running on PORT, stop it gracefully so Windows releases locks on bin/cdpdeck.exe before swap
+if [[ -f "${WSL_TARGET}/server/config.json" ]]; then
+  if node -e '
+    (async () => {
+      try {
+        const res = await fetch(`http://127.0.0.1:${process.argv[1]}/`, { signal: AbortSignal.timeout(600) });
+        process.exit(res.ok ? 0 : 1);
+      } catch {
+        process.exit(1);
+      }
+    })();
+  ' "${PORT}" >/dev/null 2>&1; then
+    CDPDECK_CLIENT_CONFIG=/nonexistent node "${SCRIPT_DIR}/server/cli.mjs" --config "${WSL_TARGET}/server/config.json" daemon stop >/dev/null 2>&1 || true
+    sleep 0.4
+  fi
+fi
+
 swap_failed=0
 if [[ -d "${WSL_TARGET}/extension" ]]; then
   mv -T "${WSL_TARGET}/extension" "${WSL_TARGET}/extension.old" && moved_ext=1 || swap_failed=1

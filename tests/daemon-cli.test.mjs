@@ -16,6 +16,13 @@ import {
   resolveTargetArg,
   stripSingleTrailingNewline
 } from "../server/cli.mjs";
+import {
+  buildWslEnv,
+  renderLaunchdPlist,
+  renderSystemdUnit,
+  renderWindowsVbs,
+  serviceNameForPort
+} from "../server/service.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DAEMON_PATH = path.resolve(__dirname, "..", "server", "daemon.mjs");
@@ -331,5 +338,34 @@ describe("daemon.mjs & cli.mjs", () => {
       }
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("builds WSLENV cleanly and renders Windows VBS, systemd unit, and launchd plist", () => {
+    assert.equal(buildWslEnv("", ["CDPDECK_A"]), "CDPDECK_A");
+    assert.equal(
+      buildWslEnv("FOO/u:BAR", ["BAR", "CDPDECK_SVC_NAME", "CDPDECK_SVC_CMD"]),
+      "FOO/u:BAR:CDPDECK_SVC_NAME:CDPDECK_SVC_CMD"
+    );
+    assert.equal(serviceNameForPort(19222), "CDPDeckDaemon");
+    assert.equal(serviceNameForPort(19333), "CDPDeckDaemon-19333");
+
+    const vbs = renderWindowsVbs("C:\\Users\\XMLS\\cdpdeck\\bin\\cdpdeck.exe", ["daemon", "run"]);
+    assert.match(vbs, /CreateObject\("WScript\.Shell"\)/);
+    assert.match(vbs, /"""C:\\Users\\XMLS\\cdpdeck\\bin\\cdpdeck\.exe"" daemon run", 0, False/);
+
+    const unit = renderSystemdUnit(["/home/u/.local/bin/cdpdeck", "daemon", "run"], "/home/u/cdpdeck/server/config.json");
+    assert.match(unit, /ExecStart=\/home\/u\/\.local\/bin\/cdpdeck daemon run/);
+    assert.match(unit, /Environment=CDPDECK_CONFIG=\/home\/u\/cdpdeck\/server\/config\.json/);
+    assert.match(unit, /Restart=on-failure/);
+
+    const plist = renderLaunchdPlist(
+      "com.cdpdeck.daemon",
+      ["/Users/u/.local/bin/cdpdeck", "daemon", "run"],
+      "/Users/u/cdpdeck/server/config.json",
+      "/Users/u/cdpdeck/logs/service.log"
+    );
+    assert.match(plist, /<string>com\.cdpdeck\.daemon<\/string>/);
+    assert.match(plist, /<key>RunAtLoad<\/key>/);
+    assert.match(plist, /<key>CDPDECK_CONFIG<\/key>/);
   });
 });

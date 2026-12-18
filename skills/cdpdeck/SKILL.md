@@ -19,7 +19,7 @@ Use either the **CDPDeck CLI (`cdpdeck`)** (backed by a persistent background Da
    - `screenshot` runs in pure background by default (5s timeout → `SCREENSHOT_UNAVAILABLE`). Only pass `--allow-activate` (`allowActivate: true`) if pure background capture times out and visual capture is required.
    - `close` / `close-session` closes `created` tabs and ungroups/releases `attached` tabs without closing user-opened tabs.
 3. **CLI Quick Reference (`cdpdeck`)**:
-   - **Daemon**: `cdpdeck daemon status|start|stop|restart` (auto-starts on first browser command; `cdpdeck mcp` runs the stdio MCP adapter).
+   - **Daemon & Service**: `cdpdeck daemon status|start|stop|restart` (auto-starts on first browser command; `cdpdeck mcp` runs the stdio MCP adapter); `cdpdeck service install|uninstall|status [--keep-running]` manages optional current-user autostart (Windows HKCU Run + silent VBS / macOS LaunchAgent / Linux systemd --user).
    - **Tabs**:
      - `cdpdeck open <url> -s <sid> [--title "标题"] [--active]`
      - `cdpdeck tab list -s <sid> [--all]` / `cdpdeck tab attach <tabId> -s <sid>`
