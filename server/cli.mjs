@@ -488,12 +488,12 @@ function writeOutFile(targetPath, data) {
 async function runCli(argv) {
   const { flags, positionals } = parseCliArgs(argv);
 
-  if (flags.help || flags.h || positionals.length === 0) {
-    printHelp();
-    return 0;
-  }
   if (flags.version || flags.v) {
     process.stdout.write(readPkgVersion() + "\n");
+    return 0;
+  }
+  if (flags.help || flags.h || positionals.length === 0) {
+    printHelp();
     return 0;
   }
 
