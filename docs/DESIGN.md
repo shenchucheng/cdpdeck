@@ -60,3 +60,7 @@
 - **帧流与端到端背压**：`record(action="start")` 由 Leader 在 `recordingsDir/.tmp-<recordingId>/frames/` 创建临时会话并调用扩展 `record_start`；扩展在已附着标签开启 `Emulation.setFocusEmulationEnabled(true)` 与 `Page.startScreencast`（JPEG），收到 `Page.screencastFrame` 后以单向 WebSocket 消息 `screencast_frame` 推送给 Leader；Leader 串行落盘 JPEG 并记录真实时间戳后回传 `screencast_frame_ack`，扩展再发送 `Page.screencastFrameAck` 给 Chrome，避免内存堆积。
 - **格式与零依赖兜底**：`record(action="stop")` 依据相邻帧时间戳差值（限幅 `[0.033s, 5.0s]`）生成 `concat.txt`；若本机存在 `ffmpeg`（`mp4` / `webm` / `gif`），合成对应视频并清理临时帧；若未传 `format="frames"` 但无可用 `ffmpeg`（或编码失败），自动降级输出帧目录 + `manifest.json` + 零依赖离线 `player.html` 回放器。
 - **安全与生命周期不变式**：单录制上限 5000 帧 / 250 MiB / 最多 4 路并发、默认 180s（上限 600s）自动停止；录制中扩展徽章切换为红色 `REC`；用户暂停、关闭/释放标签、调试器分离或导航至受限 URL（`chrome://`、`file://` 等）时立即终止录制并安全落盘；录屏捕获原始视口像素，仅在显式调用 `record(action="start")` 时开启。
+
+## 6. 常驻 Daemon + 薄 CLI + `expectOrigin`（`0.3.0-dev`）
+- **控制面与执行面分离**：将原 `server/index.mjs` 中的 Leader Hub 抽离为共享 `server/hub.mjs`，由独立守护进程 `server/daemon.mjs` 常驻监听 `127.0.0.1:19222`；`server/cli.mjs` 与可选的薄 MCP 壳（`server/index.mjs` / `cdpdeck mcp`）均通过 `server/peer-client.mjs`（双向 HMAC-SHA256 `/peer`）连入共享 Hub。WSL → Windows 模式下 Daemon 常驻 Windows 侧，Linux CLI 直接经 localhost 转发与 Windows Daemon 通信，免去每次调用跨端拉起 `node.exe` 的冷启动延迟。
+- **通用零明文密钥管道（`--stdin` / `--from-env` + `expectOrigin`）**：CDPDeck 不耦合任何特定密钥管理工具；`type --stdin` / `--from-env` 从管道或环境变量读取输入并设 `redactResult: true`（响应不回显输入与长度），且默认强制要求 `--expect-origin`；扩展侧在 `withOwnedTab` 锁内依据可信 `tabs.get(tabId).url` 校验 `origin`，不匹配立即返回 `ORIGIN_MISMATCH`。

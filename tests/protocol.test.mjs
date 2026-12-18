@@ -46,6 +46,35 @@ describe("protocol.mjs validation, negotiation, and budgets", () => {
     assert.throws(() => validateToolArgs("act", { action: "click", sessionId: "s1" }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
     assert.throws(() => validateToolArgs("act", { action: "type", sessionId: "s1", ref: "g1e1" }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
     validateToolArgs("act", { action: "type", sessionId: "s1", ref: "g1e1", pressEnter: true });
+    validateToolArgs("act", {
+      action: "type",
+      sessionId: "s1",
+      ref: "g1e1",
+      text: "secret",
+      expectOrigin: "https://example.com:8443",
+      redactResult: true
+    });
+    for (const badOrigin of [
+      "",
+      "example.com",
+      "ftp://example.com",
+      "javascript:alert(1)",
+      "https://example.com/login",
+      "https://example.com/",
+      "https://example.com?a=1",
+      "https://example.com#hash",
+      "https://user:pass@example.com"
+    ]) {
+      assert.throws(
+        () => validateToolArgs("act", { action: "type", sessionId: "s1", ref: "g1e1", text: "x", expectOrigin: badOrigin }),
+        (e) => e.code === ERROR_CODES.INVALID_PARAMS,
+        `expected INVALID_PARAMS for expectOrigin=${badOrigin}`
+      );
+    }
+    assert.throws(
+      () => validateToolArgs("act", { action: "type", sessionId: "s1", ref: "g1e1", text: "x", redactResult: "yes" }),
+      (e) => e.code === ERROR_CODES.INVALID_PARAMS
+    );
     assert.throws(() => validateToolArgs("act", { action: "select_option", sessionId: "s1", ref: "g1e1" }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
     assert.throws(() => validateToolArgs("act", { action: "press_key", sessionId: "s1" }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);
     assert.throws(() => validateToolArgs("act", { action: "scroll", sessionId: "s1", direction: "diag" }), (e) => e.code === ERROR_CODES.INVALID_PARAMS);

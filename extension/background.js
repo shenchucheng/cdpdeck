@@ -2208,7 +2208,7 @@ async function handleCommand(method, params = {}, ctx = null) {
     case "ping":
       return {
         ok: true,
-        version: chrome.runtime.getManifest?.().version_name || chrome.runtime.getManifest?.().version || "0.2.0",
+        version: chrome.runtime.getManifest?.().version_name || chrome.runtime.getManifest?.().version || "0.3.0-dev",
         protocol: BRIDGE_PROTOCOL_VERSION,
         enabled: settings.enabled,
         evaluateEnabled: settings.evaluateEnabled,
@@ -2975,6 +2975,36 @@ async function handleCommand(method, params = {}, ctx = null) {
 
     case "type": {
       return withOwnedTab(params, { allowBlank: false, ctx }, async (tab) => {
+        if (params.expectOrigin !== undefined) {
+          let expectedOrigin;
+          try {
+            const parsedExp = new URL(String(params.expectOrigin));
+            if (
+              (parsedExp.protocol !== "http:" && parsedExp.protocol !== "https:") ||
+              String(params.expectOrigin) !== parsedExp.origin
+            ) {
+              throw new Error("invalid origin");
+            }
+            expectedOrigin = parsedExp.origin;
+          } catch {
+            throw new BridgeError(
+              ERROR_CODES.INVALID_PARAMS,
+              "expectOrigin must be an exact http(s) origin (e.g. 'https://example.com')."
+            );
+          }
+          let actualOrigin = "";
+          try {
+            actualOrigin = new URL(String(tab.url || "")).origin;
+          } catch {
+            actualOrigin = "";
+          }
+          if (!actualOrigin || actualOrigin === "null" || actualOrigin !== expectedOrigin) {
+            throw new BridgeError(
+              ERROR_CODES.ORIGIN_MISMATCH,
+              `Tab origin "${actualOrigin || "(unknown)"}" does not match expected origin "${expectedOrigin}".`
+            );
+          }
+        }
         const target = resolveRefOrSelector(tab.id, params);
 
         return withFocusEmulation(tab.id, ctx, async () => {
@@ -3137,6 +3167,9 @@ async function handleCommand(method, params = {}, ctx = null) {
               ERROR_CODES.INVALID_PARAMS,
               `Cannot type into ${target.ref || target.selector}: ${focusRes.result.value.reason || "not focusable"}`
             );
+          }
+          if (params.redactResult) {
+            return { ok: true, tabId: tab.id, redacted: true };
           }
           return { ok: true, tabId: tab.id, typedLength: String(params.text || "").length };
         });
@@ -4293,7 +4326,7 @@ async function connectWs() {
           `cdpdeck-v2:leader-ext:${extensionId}:${msg.nonce}:${clientNonce}`
         );
         if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
-        const manifestVersion = chrome.runtime.getManifest?.().version_name || chrome.runtime.getManifest?.().version || "0.2.0";
+        const manifestVersion = chrome.runtime.getManifest?.().version_name || chrome.runtime.getManifest?.().version || "0.3.0-dev";
         socket.send(
           JSON.stringify({
             type: "hello",

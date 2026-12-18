@@ -414,6 +414,63 @@ try {
     assertValidJpegFiles(path.join(stopAfterClose.data.outputPath, "frames"), stopAfterClose.data.frameCount);
     return `reason=${stopAfterClose.data.reason}, frames=${stopAfterClose.data.frameCount}`;
   });
+
+  const cliPath = path.join(rootDir, "server", "cli.mjs");
+  const cliEnv = {
+    ...process.env,
+    CDPDECK_CONFIG: configPath,
+    CDPDECK_NO_AUTO_START: "1"
+  };
+  const runCliSync = (args, stdinStr = null) =>
+    execFileSync(process.execPath, [cliPath, ...args], {
+      env: cliEnv,
+      encoding: "utf8",
+      input: stdinStr ?? undefined
+    });
+  const cliSid = `cli-e2e-${Date.now()}`;
+  const fixtureOrigin = new URL(fixtureUrl).origin;
+
+  await runCase("8. CLI type --stdin --expect-origin verifies real Chrome tab origin & redacts result", async () => {
+    const openOut = JSON.parse(runCliSync(["open", fixtureUrl, "-s", cliSid, "--title", "CLI E2E"]));
+    assert(openOut.tabId > 0, JSON.stringify(openOut));
+
+    // Correct origin succeeds and redacts result (neither secret nor length echoed)
+    const okOut = JSON.parse(
+      runCliSync(
+        ["type", "#pwd", "-s", cliSid, "--stdin", "--clear", "--expect-origin", fixtureOrigin],
+        "CLI-Secret-987!\n"
+      )
+    );
+    assert(okOut.ok === true && okOut.redacted === true && okOut.typedLength === undefined, JSON.stringify(okOut));
+
+    // Mismatched origin rejected with ORIGIN_MISMATCH (exit code 2)
+    let rejected = false;
+    try {
+      runCliSync(
+        ["type", "#pwd", "-s", cliSid, "--stdin", "--clear", "--expect-origin", "https://phishing.example"],
+        "Hacked!\n"
+      );
+    } catch (err) {
+      rejected = true;
+      const errJson = JSON.parse(String(err.stderr || "").trim());
+      assert(errJson.code === "ORIGIN_MISMATCH", `expected ORIGIN_MISMATCH, got ${JSON.stringify(errJson)}`);
+    }
+    assert(rejected, "expected CLI type with wrong expect-origin to fail");
+    return `origin=${fixtureOrigin}, redacted=true, originMismatchBlocked=true`;
+  });
+
+  await runCase("9. CLI screenshot --out writes real PNG file & close-session cleans up", async () => {
+    const shotOutPath = path.join(tmpDir, "cli-shot.png");
+    const shotRes = JSON.parse(runCliSync(["screenshot", "-s", cliSid, "--out", shotOutPath]));
+    assert(shotRes.ok === true && shotRes.path === shotOutPath, JSON.stringify(shotRes));
+    const stat = fs.statSync(shotOutPath);
+    const hdr = fs.readFileSync(shotOutPath).subarray(0, 8);
+    assert(stat.size > 1000 && hdr.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), "invalid PNG");
+
+    const closeRes = JSON.parse(runCliSync(["tab", "close-session", "-s", cliSid]));
+    assert(closeRes.ok !== false, JSON.stringify(closeRes));
+    return `pngBytes=${stat.size}`;
+  });
 } finally {
   leader?.kill();
   peer?.kill();

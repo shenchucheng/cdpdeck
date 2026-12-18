@@ -4,7 +4,7 @@
  * Supports: macOS, native Linux, native Windows, and WSL -> Windows Chrome.
  *
  * Usage:
- *   node install.mjs [--target cdpdeck] [--port 19222] [--node <path>] [--json] [--native]
+ *   node install.mjs [--target cdpdeck] [--port 19222] [--node <path>] [--mode both|cli|mcp] [--json] [--native]
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -21,6 +21,7 @@ function parseArgs(argv) {
     target: process.env.CDPDECK_TARGET_NAME || "cdpdeck",
     port: Number(process.env.CDPDECK_PORT || 19222),
     nodeBin: process.env.CDPDECK_NODE || "",
+    mode: process.env.CDPDECK_MODE || "both",
     json: false,
     native: false,
     help: false
@@ -31,8 +32,13 @@ function parseArgs(argv) {
     else if (a === "--native") opts.native = true;
     else if (a === "-h" || a === "--help") opts.help = true;
     else if (a === "--target" && i + 1 < argv.length) opts.target = argv[++i];
+    else if (a.startsWith("--target=")) opts.target = a.slice("--target=".length);
     else if (a === "--port" && i + 1 < argv.length) opts.port = Number(argv[++i]);
+    else if (a.startsWith("--port=")) opts.port = Number(a.slice("--port=".length));
     else if (a === "--node" && i + 1 < argv.length) opts.nodeBin = argv[++i];
+    else if (a.startsWith("--node=")) opts.nodeBin = a.slice("--node=".length);
+    else if (a === "--mode" && i + 1 < argv.length) opts.mode = argv[++i];
+    else if (a.startsWith("--mode=")) opts.mode = a.slice("--mode=".length);
     else throw new Error(`Unknown argument: ${a}`);
   }
   return opts;
@@ -51,6 +57,55 @@ function validateOptions(opts) {
   if (!Number.isInteger(opts.port) || opts.port < 1024 || opts.port > 65535) {
     throw new Error(`Invalid port '${opts.port}' (expected integer 1024..65535).`);
   }
+  if (!["both", "cli", "mcp"].includes(opts.mode)) {
+    throw new Error(`Invalid mode '${opts.mode}' (expected 'both', 'cli', or 'mcp').`);
+  }
+}
+
+function installCliArtifacts({
+  platform,
+  configPath,
+  port,
+  daemonEntry,
+  cliEntry,
+  cliNodeBin,
+  winNodeBin = null,
+  winDaemonEntry = null
+}) {
+  const clientConfigDir = path.join(os.homedir(), ".config", "cdpdeck");
+  fs.mkdirSync(clientConfigDir, { recursive: true });
+  const clientConfigPath = path.join(clientConfigDir, "client.json");
+  const tmpCfg = path.join(clientConfigDir, `.client.json.tmp.${crypto.randomBytes(6).toString("hex")}`);
+  const clientPayload = {
+    platform,
+    configPath,
+    port,
+    daemonEntry,
+    cliEntry,
+    ...(winNodeBin ? { winNodeBin } : {}),
+    ...(winDaemonEntry ? { winDaemonEntry } : {})
+  };
+  fs.writeFileSync(tmpCfg, JSON.stringify(clientPayload, null, 2) + "\n", { mode: 0o600 });
+  if (process.platform !== "win32") fs.chmodSync(tmpCfg, 0o600);
+  fs.renameSync(tmpCfg, clientConfigPath);
+
+  let cliBin = null;
+  if (process.platform === "win32") {
+    const cmdPath = path.join(path.dirname(cliEntry), "..", "cdpdeck.cmd");
+    const resolvedCmd = path.resolve(cmdPath);
+    fs.writeFileSync(resolvedCmd, `@echo off\r\n"${cliNodeBin}" "${cliEntry}" %*\r\n`, "utf8");
+    cliBin = resolvedCmd;
+  } else {
+    const binDir = path.join(os.homedir(), ".local", "bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    cliBin = path.join(binDir, "cdpdeck");
+    const esc = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
+    const tmpBin = path.join(binDir, `.cdpdeck.tmp.${crypto.randomBytes(6).toString("hex")}`);
+    fs.writeFileSync(tmpBin, `#!/usr/bin/env sh\nexec ${esc(cliNodeBin)} ${esc(cliEntry)} "$@"\n`, { mode: 0o755 });
+    fs.chmodSync(tmpBin, 0o755);
+    fs.renameSync(tmpBin, cliBin);
+  }
+  return { clientConfigPath, cliBin };
 }
 
 function isWslWithWindowsInterop() {
@@ -122,7 +177,8 @@ function installViaWsl(opts) {
   const env = {
     ...process.env,
     CDPDECK_TARGET_NAME: opts.target,
-    CDPDECK_PORT: String(opts.port)
+    CDPDECK_PORT: String(opts.port),
+    CDPDECK_MODE: opts.mode
   };
   if (opts.nodeBin) env.CDPDECK_NODE = opts.nodeBin;
 
@@ -133,14 +189,42 @@ function installViaWsl(opts) {
   });
 
   const mcpConfigPath = path.join(SCRIPT_DIR, "mcp_config.json");
-  const mcpConfig = JSON.parse(fs.readFileSync(mcpConfigPath, "utf8"));
+  let mcpConfig = null;
+  if (opts.mode === "cli") {
+    fs.rmSync(mcpConfigPath, { force: true });
+  } else {
+    mcpConfig = JSON.parse(fs.readFileSync(mcpConfigPath, "utf8"));
+  }
+
   const extId = execFileSync(process.execPath, [path.join(SCRIPT_DIR, "tools", "ext-id.mjs"), path.join(SCRIPT_DIR, "extension", "manifest.json")], {
     encoding: "utf8"
   }).trim();
-  const pluginVersion = JSON.parse(fs.readFileSync(path.join(SCRIPT_DIR, "plugin.json"), "utf8")).version || "0.2.0";
-  const serverEntry = mcpConfig.mcpServers.browser.args[0];
-  const targetDir = serverEntry.replace(/\\server\\index\.mjs$/i, "");
+  const pluginVersion = JSON.parse(fs.readFileSync(path.join(SCRIPT_DIR, "plugin.json"), "utf8")).version || "0.3.0-dev";
+  const winProfile = execFileSync("/mnt/c/Windows/System32/cmd.exe", ["/c", "echo %USERPROFILE%"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"]
+  }).trim();
+  const targetDir = `${winProfile}\\${opts.target}`;
+  const wslTargetDir = execFileSync("wslpath", ["-u", targetDir], { encoding: "utf8" }).trim();
   const extensionDir = `${targetDir}\\extension`;
+  const serverEntry = `${targetDir}\\server\\index.mjs`;
+  const daemonEntry = `${targetDir}\\server\\daemon.mjs`;
+  const winNodePath = opts.nodeBin || "/mnt/c/Program Files/nodejs/node.exe";
+  const winNodeBin = execFileSync("wslpath", ["-w", winNodePath], { encoding: "utf8" }).trim();
+
+  let cliInfo = null;
+  if (opts.mode === "both" || opts.mode === "cli") {
+    cliInfo = installCliArtifacts({
+      platform: "wsl",
+      configPath: path.join(wslTargetDir, "server", "config.json"),
+      port: opts.port,
+      daemonEntry: path.join(wslTargetDir, "server", "daemon.mjs"),
+      cliEntry: path.join(wslTargetDir, "server", "cli.mjs"),
+      cliNodeBin: process.execPath,
+      winNodeBin,
+      winDaemonEntry: daemonEntry
+    });
+  }
 
   if (opts.json) {
     process.stdout.write(
@@ -148,14 +232,17 @@ function installViaWsl(opts) {
         {
           ok: true,
           platform: "wsl",
+          mode: opts.mode,
           version: pluginVersion,
           targetDir,
           extensionDir,
           serverEntry,
+          daemonEntry,
           port: opts.port,
           extensionId: extId,
-          mcpConfigPath,
-          mcpServer: mcpConfig.mcpServers.browser
+          mcpConfigPath: opts.mode === "cli" ? null : mcpConfigPath,
+          ...(mcpConfig ? { mcpServer: mcpConfig.mcpServers.browser } : {}),
+          ...(cliInfo ? { cliBin: cliInfo.cliBin, clientConfigPath: cliInfo.clientConfigPath } : {})
         },
         null,
         2
@@ -163,6 +250,10 @@ function installViaWsl(opts) {
     );
   } else {
     process.stdout.write(stdout);
+    if (cliInfo) {
+      console.log(`  CLI binary:    ${cliInfo.cliBin}`);
+      console.log(`  Client config: ${cliInfo.clientConfigPath}`);
+    }
   }
 }
 
@@ -213,7 +304,7 @@ function installNative(opts) {
     [path.join(SCRIPT_DIR, "tools", "ext-id.mjs"), path.join(SCRIPT_DIR, "extension", "manifest.json")],
     { encoding: "utf8" }
   ).trim();
-  const pluginVersion = JSON.parse(fs.readFileSync(path.join(SCRIPT_DIR, "plugin.json"), "utf8")).version || "0.2.0";
+  const pluginVersion = JSON.parse(fs.readFileSync(path.join(SCRIPT_DIR, "plugin.json"), "utf8")).version || "0.3.0-dev";
 
   // Stage extension/ and server/
   const stageDir = fs.mkdtempSync(path.join(targetDir, ".stage-"));
@@ -273,46 +364,73 @@ function installNative(opts) {
     hardenFilePermissions(path.join(extLive, "bridge-config.js"));
 
     const serverEntry = path.join(srvLive, "index.mjs");
+    const daemonEntry = path.join(srvLive, "daemon.mjs");
+    const cliEntry = path.join(srvLive, "cli.mjs");
     const mcpServer = { command: nodeBin, args: [serverEntry] };
     const mcpConfigPath = path.join(SCRIPT_DIR, "mcp_config.json");
-    const tmpMcp = path.join(SCRIPT_DIR, `.mcp_config.json.tmp.${crypto.randomBytes(6).toString("hex")}`);
-    fs.writeFileSync(tmpMcp, JSON.stringify({ mcpServers: { browser: mcpServer } }, null, 2) + "\n", "utf8");
-    fs.renameSync(tmpMcp, mcpConfigPath);
+    if (opts.mode === "cli") {
+      fs.rmSync(mcpConfigPath, { force: true });
+    } else {
+      const tmpMcp = path.join(SCRIPT_DIR, `.mcp_config.json.tmp.${crypto.randomBytes(6).toString("hex")}`);
+      fs.writeFileSync(tmpMcp, JSON.stringify({ mcpServers: { browser: mcpServer } }, null, 2) + "\n", "utf8");
+      fs.renameSync(tmpMcp, mcpConfigPath);
+    }
 
     fs.rmSync(extOld, { recursive: true, force: true });
     fs.rmSync(srvOld, { recursive: true, force: true });
     fs.rmSync(stageDir, { recursive: true, force: true });
 
     const platformName = process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux";
+    let cliInfo = null;
+    if (opts.mode === "both" || opts.mode === "cli") {
+      cliInfo = installCliArtifacts({
+        platform: platformName,
+        configPath: path.join(srvLive, "config.json"),
+        port: opts.port,
+        daemonEntry,
+        cliEntry,
+        cliNodeBin: nodeBin
+      });
+    }
+
     if (opts.json) {
       process.stdout.write(
         JSON.stringify(
           {
             ok: true,
             platform: platformName,
+            mode: opts.mode,
             version: pluginVersion,
             targetDir,
             extensionDir: extLive,
             serverEntry,
+            daemonEntry,
             port: opts.port,
             extensionId: extId,
-            mcpConfigPath,
-            mcpServer
+            mcpConfigPath: opts.mode === "cli" ? null : mcpConfigPath,
+            ...(opts.mode === "cli" ? {} : { mcpServer }),
+            ...(cliInfo ? { cliBin: cliInfo.cliBin, clientConfigPath: cliInfo.clientConfigPath } : {})
           },
           null,
           2
         ) + "\n"
       );
     } else {
-      console.log(`Installed CDPDeck v${pluginVersion} (${nodeVer}, ${platformName})!`);
+      console.log(`Installed CDPDeck v${pluginVersion} (${nodeVer}, ${platformName}, mode=${opts.mode})!`);
       console.log(`  Target dir:    ${targetDir}`);
       console.log(`  Bridge port:   127.0.0.1:${opts.port}`);
       console.log(`  Extension ID:  ${extId}`);
       console.log("  1. Open Chrome -> chrome://extensions/ -> Enable Developer mode -> Load unpacked:");
       console.log(`     ${extLive}`);
-      console.log("  2. Generated plugin MCP config:");
-      console.log(`     ${mcpConfigPath}`);
-      console.log("  3. Restart your MCP client to activate.");
+      if (opts.mode !== "cli") {
+        console.log("  2. Generated plugin MCP config:");
+        console.log(`     ${mcpConfigPath}`);
+      }
+      if (cliInfo) {
+        console.log(`  CLI binary:    ${cliInfo.cliBin}`);
+        console.log(`  Client config: ${cliInfo.clientConfigPath}`);
+      }
+      console.log("  3. Reload the Chrome extension and start using `cdpdeck` or your MCP client.");
     }
   } catch (err) {
     // Best-effort rollback
@@ -336,10 +454,11 @@ function main() {
         "  node install.mjs [options]",
         "",
         "Options:",
-        "  --target <name>   Deployment folder under home/USERPROFILE (default: cdpdeck)",
-        "  --port <port>     Local WebSocket bridge port (default: 19222)",
-        "  --node <path>     Override Node.js executable path",
-        "  --native          Force native Linux install even when running inside WSL",
+        "  --target <name>       Deployment folder under home/USERPROFILE (default: cdpdeck)",
+        "  --port <port>         Local WebSocket bridge port (default: 19222)",
+        "  --node <path>         Override Node.js executable path",
+        "  --mode both|cli|mcp   Install CLI+Daemon, MCP, or both (default: both)",
+        "  --native              Force native Linux install even when running inside WSL",
         "  --json            Print machine-readable JSON result (for AI agents)",
         "  -h, --help        Show this help"
       ].join("\n")

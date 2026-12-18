@@ -26,31 +26,30 @@ CDPDeck 是一个零外部依赖、跨平台的 **Chrome MV3 扩展 + 本地 MCP
 ## 工作原理与项目结构
 
 ```text
-AI Client A (Antigravity / Claude Code / Cursor ...) ──┐
-                                                       ├──► MCP stdio
-AI Client B (Codex / Gemini CLI ...) ──────────────────┘         │
-                                                                 ▼
-                                             Local Bridge (server/index.mjs)
-                                             Leader/Peer 自动选举 + 127.0.0.1:19222
-                                             Origin/Host 校验 + 双向 HMAC-SHA256
-                                                                 │ WebSocket (protocol=2)
-                                                                 ▼
-                                             Chrome MV3 扩展 (extension/background.js)
-                                             ├─ 按 sessionId 隔离 Tab Group 与归属存储
-                                             ├─ 按需附着 chrome.debugger (后台输入/快照/截图/日志)
-                                             └─ Popup 面板 (状态徽章 / 一键暂停 / 分组管理)
+cdpdeck CLI (server/cli.mjs, 短连接秒退) ──┐
+                                            ├──► ws://127.0.0.1:19222/peer
+可选 MCP 壳 (cdpdeck mcp / server/index.mjs)┘             │
+                                                          ▼
+                                     常驻 Daemon (server/daemon.mjs + hub.mjs)
+                                     鉴权路由 + 录屏帧流/ffmpeg + 脱敏日志
+                                                          │ ws://.../extension (protocol=2)
+                                                          ▼
+                                     Chrome MV3 扩展 (extension/background.js)
+                                     ├─ 按 sessionId 隔离 Tab Group 与归属存储
+                                     ├─ 按需附着 chrome.debugger + expectOrigin 校验
+                                     └─ Popup 面板 (状态徽章 / 一键暂停 / 录屏与开关控制)
 ```
 
 ### 目录结构
 
 | 路径 | 说明 |
 |---|---|
-| `server/` | 零依赖本地 MCP Server 与 WebSocket Hub（`index.mjs`、`ws.mjs`、`auth.mjs`、`protocol.mjs`、`errors.mjs`、`logger.mjs`） |
+| `server/` | 零依赖后端：常驻 Hub（`hub.mjs`）、独立 Daemon（`daemon.mjs`）、薄 CLI（`cli.mjs`）、`/peer` 客户端（`peer-client.mjs`）、可选 MCP 壳（`index.mjs`）及录屏/协议/鉴权模块 |
 | `extension/` | Chrome MV3 扩展源码（`background.js`、`content.js`、`popup.html`/`popup.js`、`manifest.json` 及 `lib/` 归属/锁/策略/退避模块） |
-| `install.mjs` / `install.sh` | 跨平台安装器（自动识别 macOS / Linux / Windows / WSL，生成受保护权限的配对 `token` 与 `mcp_config.json`） |
+| `install.mjs` / `install.sh` | 跨平台安装器（支持 `--mode both\|cli\|mcp`，安装 `cdpdeck` 命令、配对 `token` 与可选 `mcp_config.json`） |
 | `skills/cdpdeck/` | 配套 Agent Skill 说明文档（`SKILL.md`） |
 | `tools/` | 固定扩展 ID 派生与公钥工具（`ext-id.mjs`、`gen-key.mjs`） |
-| `tests/` & `evals/` | 25 项自动化单元测试（`npm test`）与 16 项真机 Live E2E 测试套件 |
+| `tests/` & `evals/` | 自动化单元测试（`npm test`）与隔离真机 Chrome Live E2E 测试套件（`npm run test:e2e`） |
 | `docs/DESIGN.md` | 完整架构设计、安全边界与有意设计取舍文档 |
 
 ---
@@ -77,7 +76,7 @@ AI Client B (Codex / Gemini CLI ...) ──────────────�
    ```
    - 该命令会自动识别 **macOS / 原生 Linux / 原生 Windows / WSL → Windows Chrome**，生成受当前用户独占权限保护的 32 字节配对 `token`，部署 `extension/` 与 `server/`，并在仓库根目录生成 `mcp_config.json`。
    - 返回 JSON 包含 `platform`、`extensionDir`、`port`、`extensionId`（固定为 `mmdegpmpnimlccajofokjlammaegafpo`）与 `mcpServer: { command, args }`。
-   - 如需自定义端口（默认 `19222`）或部署目录名（默认 `cdpdeck`），可传 `--port <port>` / `--target <name>`；在 WSL 中若希望控制 Linux 本机 Chrome 而非 Windows Chrome，传 `--native`。
+   - 如需自定义端口（默认 `19222`）、部署目录名（默认 `cdpdeck`）或安装模式，可传 `--port <port>` / `--target <name>` / `--mode both|cli|mcp`（`both` 同时安装 `~/.local/bin/cdpdeck` 与 `mcp_config.json`，`cli` 为纯 CLI + Daemon 模式）；在 WSL 中若希望控制 Linux 本机 Chrome 而非 Windows Chrome，传 `--native`。
 4. **接入当前客户端的 MCP 配置**：
    - **Antigravity**：已在 `~/.gemini/config/plugins/cdpdeck/mcp_config.json` 自动生成，启用/重载 `cdpdeck` 插件即可。
    - **其他客户端**（Claude Code / Cursor / Codex / Gemini CLI）：将返回 JSON 中的 `mcpServer` 写入对应客户端的 MCP 配置文件，例如：
@@ -146,7 +145,7 @@ node install.mjs
 | 工具 | 作用 |
 |---|---|
 | `tab` | `open` / `attach` / `list` / `close` / `close_session` 标签页与会话分组管理 |
-| `navigate` | `goto` / `reload` / `back` / `forward` 页面导航 |
+| `navigate` | 页面 URL 导航（`http:` / `https:`） |
 | `snapshot` | 获取页面精简无障碍树与稳定元素引用（`g<N>e<M>`），自动脱敏密码与敏感字段 |
 | `act` | `click` / `hover` / `type` / `press_key` / `select_option` / `scroll` / `upload_file` 后台交互与静默本地文件上传 |
 | `wait_for` | 等待元素、文本、URL 变化或页面空闲 |
@@ -154,6 +153,19 @@ node install.mjs
 | `get_logs` | 采集控制台日志与网络请求记录（自动脱敏 URL 查询参数） |
 | `evaluate` | 在页面执行只读/自定义 JS（默认关闭，需在扩展弹窗中手动开启） |
 | `record` | `start` / `stop` / `status` 后台标签页静默录屏（纯画面无音频，支持 `mp4` / `webm` / `gif` / 离线 HTML 帧回放） |
+
+### 4. CLI 快捷模式与 KeyVault 零明文配合
+安装后可在终端直接调用 `cdpdeck`（首次运行自动在后台拉起常驻 Daemon，`cdpdeck mcp` 可作为 MCP stdio 入口）：
+```bash
+cdpdeck daemon status
+cdpdeck open https://example.com -s demo --title "调试"
+cdpdeck snapshot -s demo --format text
+cdpdeck click g1e3 -s demo
+cdpdeck fill g1e4 "hello" --enter -s demo
+# 从 stdin 注入密钥并强制校验当前页面真实 Origin（防钓鱼与提示词注入）
+cdpdeck type g1e5 -s demo --stdin --clear --expect-origin https://example.com
+cdpdeck screenshot -s demo
+```
 
 ---
 

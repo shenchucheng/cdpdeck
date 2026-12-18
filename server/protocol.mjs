@@ -70,6 +70,12 @@ export const TOOLS = [
         text: { type: "string", description: "Text to insert (for action='type')." },
         clear: { type: "boolean", description: "For action='type': clear existing value first." },
         pressEnter: { type: "boolean", description: "For action='type': press Enter after typing." },
+        expectOrigin: {
+          type: "string",
+          description:
+            "For action='type': require the target tab's authoritative origin (e.g. 'https://example.com') to match before typing; rejects with ORIGIN_MISMATCH otherwise."
+        },
+        redactResult: { type: "boolean", description: "For action='type': mark response as redacted secret input." },
         key: {
           type: "string",
           description: "For action='press_key': Enter, Escape, Tab, Backspace, Space, ArrowDown, a, etc."
@@ -317,6 +323,8 @@ export const VALID_BRIDGE_METHODS = new Set([
   ...Object.values(RECORD_ACTION_MAP)
 ]);
 
+export const VALID_CONTROL_METHODS = new Set(["daemon_status", "daemon_shutdown"]);
+
 export function resolveBridgeMethod(toolName, args) {
   if (toolName === "tab") {
     const act = args?.action;
@@ -362,6 +370,28 @@ function assertOptionalBool(args, field) {
   if (args[field] !== undefined && typeof args[field] !== "boolean") {
     throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `${field} must be a boolean.`);
   }
+}
+
+export function validateExpectOrigin(raw) {
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "expectOrigin must be a non-empty http(s) origin string.");
+  }
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `Invalid expectOrigin: ${raw.slice(0, 120)}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "expectOrigin protocol must be http: or https:.");
+  }
+  if (raw !== parsed.origin || parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.username || parsed.password) {
+    throw new BridgeError(
+      ERROR_CODES.INVALID_PARAMS,
+      `expectOrigin must be an exact origin (e.g. 'https://example.com') without path, query, fragment, or trailing slash.`
+    );
+  }
+  return parsed.origin;
 }
 
 function assertOptionalString(args, field) {
@@ -468,6 +498,10 @@ export function validateToolArgs(toolName, rawArgs) {
       if (args.text !== undefined && typeof args.text !== "string") {
         throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "type text must be a string.");
       }
+      if (args.expectOrigin !== undefined) {
+        validateExpectOrigin(args.expectOrigin);
+      }
+      assertOptionalBool(args, "redactResult");
       const hasText = typeof args.text === "string" && args.text.length > 0;
       if (!hasText && args.pressEnter !== true) {
         throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "type requires non-empty text or pressEnter=true.");
