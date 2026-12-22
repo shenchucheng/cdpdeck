@@ -1649,6 +1649,27 @@ function invalidateTabRefs(tabId) {
   }
 }
 
+async function ungroupTabBeforeRemove(tabId, ctx = null, label = "ungroup_before_remove", timeoutMs = 800) {
+  if (typeof chrome?.tabs?.ungroup !== "function") return;
+  const ungroupPromise = Promise.resolve().then(() => chrome.tabs.ungroup(tabId));
+  ungroupPromise.catch(() => {});
+  const bounded = Promise.race([
+    ungroupPromise,
+    new Promise((resolve) => setTimeout(resolve, timeoutMs))
+  ]);
+  try {
+    await runCtxStorage(bounded, ctx, label, timeoutMs);
+  } catch (err) {
+    if (
+      err instanceof BridgeError &&
+      (err.code === ERROR_CODES.CANCELLED || err.code === ERROR_CODES.PAUSED)
+    ) {
+      throw err;
+    }
+    // Best-effort: never let ungroup failures block tab removal.
+  }
+}
+
 async function releaseAttachedTab(
   tabId,
   ctx = null,
@@ -2289,6 +2310,9 @@ async function handleCommand(method, params = {}, ctx = null) {
           if (!curOwner || curOwner.sid === sid) {
             const tabStillOpenDueToPause = removeTab && pausedFlag;
             if (removeTab && !pausedFlag) {
+              if (typeof chrome?.tabs?.ungroup === "function") {
+                await Promise.race([chrome.tabs.ungroup(tab.id).catch(() => {}), new Promise((r) => setTimeout(r, 200))]);
+              }
               await Promise.race([chrome.tabs.remove(tab.id).catch(() => {}), new Promise((r) => setTimeout(r, 300))]);
             }
             if (attachedTabs.has(tab.id)) {
@@ -3788,6 +3812,7 @@ async function handleCommand(method, params = {}, ctx = null) {
           await releaseAttachedTab(tabId, ctx, { strict: true });
           return { ok: true, tabId, released: true };
         }
+        await ungroupTabBeforeRemove(tabId, ctx, "close_tab_ungroup");
         try {
           await runCtxStorage(chrome.tabs.remove(tabId), ctx, "close_tab_remove");
         } catch (err) {
@@ -3859,6 +3884,7 @@ async function handleCommand(method, params = {}, ctx = null) {
             }
             return;
           }
+          await ungroupTabBeforeRemove(tabId, ctx, "close_session_ungroup");
           try {
             await runCtxStorage(chrome.tabs.remove(tabId), ctx, "close_session_remove");
           } catch (err) {
@@ -4830,6 +4856,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             return;
           }
           await stopTabRecording(t.id, { reason: "tab_closed", notifyLeader: true, stopCdp: true });
+          await ungroupTabBeforeRemove(t.id, null, "popup_tab_ungroup", 800);
           try {
             await runCtxStorage(chrome.tabs.remove(t.id), null, "popup_tab_remove", 2000);
           } catch (err) {
