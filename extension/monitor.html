@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>CDPDeck 实况小窗</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0f172a;
+      color: #e2e8f0;
+      font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 10px;
+      background: #1e293b;
+      border-bottom: 1px solid #334155;
+      flex-shrink: 0;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 3px 7px;
+      border-radius: 999px;
+      background: #0f172a;
+      color: #94a3b8;
+      flex-shrink: 0;
+    }
+    .badge.live { background: rgba(16, 185, 129, 0.16); color: #34d399; }
+    .badge.rec { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+    .badge.paused { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .badge.live .dot, .badge.rec .dot {
+      animation: pulse 1.2s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+    select {
+      flex: 1;
+      min-width: 0;
+      background: #0f172a;
+      color: #e2e8f0;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      padding: 3px 6px;
+      font-size: 11px;
+      outline: none;
+    }
+    select:focus { border-color: #3b82f6; }
+    .btn {
+      border: 1px solid #334155;
+      background: #0f172a;
+      color: #e2e8f0;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 3px 7px;
+      border-radius: 6px;
+      cursor: pointer;
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: #334155; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary {
+      border-color: #2563eb;
+      background: rgba(37, 99, 235, 0.22);
+      color: #93c5fd;
+    }
+    .btn-primary:hover:not(:disabled) { background: rgba(37, 99, 235, 0.38); }
+    .btn-danger {
+      border-color: #7f1d1d;
+      color: #fca5a5;
+    }
+    .btn-danger:hover:not(:disabled) { background: #7f1d1d; color: #fff; }
+    .stage {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #020617;
+      overflow: hidden;
+    }
+    canvas {
+      max-width: 100%;
+      max-height: 100%;
+      width: auto;
+      height: auto;
+      display: block;
+    }
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      background: rgba(2, 6, 23, 0.84);
+      color: #94a3b8;
+      text-align: center;
+      padding: 16px;
+      pointer-events: none;
+    }
+    .overlay.hidden { display: none; }
+    .overlay-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: #e2e8f0;
+    }
+    .overlay-sub {
+      font-size: 11px;
+      color: #64748b;
+      max-width: 300px;
+    }
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      background: #1e293b;
+      border-top: 1px solid #334155;
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+    .url {
+      color: #64748b;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+      flex: 1;
+    }
+    .activity {
+      color: #cbd5e1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 55%;
+      flex-shrink: 0;
+    }
+    .activity.err { color: #fca5a5; }
+    video.pip-source {
+      position: fixed;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+      left: -10px;
+      top: -10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div id="statusBadge" class="badge"><span class="dot"></span><span id="statusText">IDLE</span></div>
+    <select id="targetSelect" title="切换跟随模式或锁定会话">
+      <option value="auto">自动跟随 AI</option>
+    </select>
+    <button id="btnPip" class="btn btn-primary" title="开启原生画中画，保持全局置顶不遮挡">置顶</button>
+    <button id="btnFocus" class="btn" title="切换到当前真实标签页接管操作" disabled>跳转</button>
+    <button id="btnPause" class="btn btn-danger" title="立即暂停或恢复所有 AI 操作">暂停</button>
+  </div>
+
+  <div class="stage">
+    <canvas id="screen" width="960" height="600"></canvas>
+    <div id="overlay" class="overlay">
+      <div id="overlayTitle" class="overlay-title">等待 AI 操作标签页…</div>
+      <div id="overlaySub" class="overlay-sub">后台静默直播，不影响你当前正在使用的前台窗口</div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span id="urlLabel" class="url">尚未锁定页面</span>
+    <span id="activityLabel" class="activity"></span>
+  </div>
+
+  <video id="pipVideo" class="pip-source" muted playsinline autoplay></video>
+  <script src="monitor.js"></script>
+</body>
+</html>

@@ -68,3 +68,8 @@
 ## 7. Rust 单二进制后端（`0.3.0-dev`）
 - **全功能原生实现**（`rust/src/`）：使用纯粹 Rust 实现 CLI（`cli.rs`）、常驻 Daemon（`daemon.rs`）、WebSocket Hub（`hub.rs`）、MCP stdio/Leader-Peer 故障转移（`mcp.rs`）、RFC 6455（`ws.rs`）、双向 HMAC-SHA256 鉴权（`auth.rs` + `crypto.rs`）、录屏帧流与 `ffconcat`/XSS-safe 离线回放（`recorder.rs`）、用户级自启服务管理（`service.rs`）及 9 个工具的参数/预算校验（`protocol.rs`），通过 `extension/background.js` `protocol=2` 无缝对接。
 - **零运行时依赖与双平台产物**：交叉编译输出 Linux ELF（`bin/cdpdeck`）与 Windows PE（`bin/cdpdeck.exe`），单文件体积均小于 1 MB；Daemon 常驻内存由 Node.js ~63 MiB 降至 ~3 MiB。`install.mjs` 与 `install.sh` 支持 `--runtime auto|rust|node`（默认 `auto` 优先 Rust，缺失时回退 Node.js）与 `--service`（注册当前用户级自启：Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` + 静默 `cdpdeck-service.vbs` / macOS `LaunchAgent` / Linux `systemd --user`），并在升级替换 `bin/` 前自动停止运行中的 Daemon 再按需拉起，消除 Windows 文件锁冲突。
+
+## 8. AI 实况小窗（Live Monitor，`extension/monitor.html`）
+- **独立弹窗 + 原生画中画置顶**：通过 `chrome.windows.create({ type: "popup", focused: false })` 在屏幕右下角打开不抢焦点的独立小窗；画面通过 `<canvas>` + 单槽帧合并（`createImageBitmap` + `bitmap.close()`）渲染，点击「置顶」后将 `canvas.captureStream(15)` 送入隐藏 `<video>` 并调用 `requestPictureInPicture()` 实现 OS 级全局置顶悬浮小窗。
+- **共享 `Page.startScreencast` 引用计数**：与一期 `record` 录屏共用 `rec:<tabId>` 锁和 `screencastTabs`；当录屏启动时若小窗已在推流则自动切换至录屏质量，任一方停止时仅当 `shouldStopScreencast` 确认既无活跃录屏又无小窗订阅才下发 `Page.stopScreencast`。
+- **自动跟随与脱敏动作摘要**：`extension/lib/monitor.js`（纯模块，含单测）负责窗口位置计算、目标解析（`auto` / `pin_session` / `pin_tab`）与脱敏动作摘要（绝不输出 `type` 文本、URL 查询参数、`evaluate` 代码或上传文件全路径）。

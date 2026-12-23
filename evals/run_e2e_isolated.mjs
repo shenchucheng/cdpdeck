@@ -477,6 +477,16 @@ try {
     assert(closeRes.ok !== false, JSON.stringify(closeRes));
     return `pngBytes=${stat.size}`;
   });
+
+  await runCase("10. Live Monitor extension assets exist, are CSP-safe, and pass syntax checks", async () => {
+    const monHtml = fs.readFileSync(path.join(extDir, "monitor.html"), "utf8");
+    const monJs = fs.readFileSync(path.join(extDir, "monitor.js"), "utf8");
+    assert(monHtml.includes("monitor.js") && monHtml.includes("btnPip") && monHtml.includes("targetSelect"), "monitor.html missing controls");
+    assert(!/innerHTML\s*=/.test(monJs) && !/innerHTML\s*=/.test(monHtml), "innerHTML forbidden in monitor UI");
+    execFileSync(process.execPath, ["--check", path.join(extDir, "monitor.js")]);
+    execFileSync(process.execPath, ["--check", path.join(extDir, "lib", "monitor.js")]);
+    return "monitor.html/monitor.js/lib/monitor.js valid";
+  });
 } finally {
   leader?.kill();
   peer?.kill();

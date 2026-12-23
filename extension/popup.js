@@ -39,6 +39,7 @@ async function refresh() {
   document.getElementById("toggleEnabled").checked = Boolean(state.settings?.enabled);
   document.getElementById("toggleEvaluate").checked = Boolean(state.settings?.evaluateEnabled);
   document.getElementById("toggleFileUpload").checked = Boolean(state.settings?.fileUploadEnabled);
+  document.getElementById("toggleAutoOpenMonitor").checked = Boolean(state.settings?.autoOpenMonitor);
   document.getElementById("portLabel").textContent = `本地端口 127.0.0.1:${state.settings?.port || 19222}`;
 
   const pauseWarn = document.getElementById("pauseWarning");
@@ -148,6 +149,19 @@ async function refresh() {
     actions.style.display = "flex";
     actions.style.gap = "4px";
 
+    const btnMonitor = document.createElement("button");
+    btnMonitor.className = "btn";
+    btnMonitor.textContent = "实况";
+    btnMonitor.title = "在独立小窗中实时查看此会话";
+    btnMonitor.onclick = async () => {
+      await chrome.runtime.sendMessage({
+        type: "POPUP_OPEN_MONITOR",
+        sid: g.sessionId || null,
+        tabId: g.firstTabId ?? null
+      });
+      window.close();
+    };
+
     const btnFocus = document.createElement("button");
     btnFocus.className = "btn";
     btnFocus.textContent = "查看";
@@ -193,7 +207,7 @@ async function refresh() {
       void refresh();
     };
 
-    actions.append(btnFocus, btnClose);
+    actions.append(btnMonitor, btnFocus, btnClose);
     row.append(left, actions);
     list.appendChild(row);
 
@@ -252,6 +266,12 @@ function bindToggleSetting(elId, settingKey) {
 
 bindToggleSetting("toggleEvaluate", "evaluateEnabled");
 bindToggleSetting("toggleFileUpload", "fileUploadEnabled");
+bindToggleSetting("toggleAutoOpenMonitor", "autoOpenMonitor");
+
+document.getElementById("btnOpenMonitor").addEventListener("click", async () => {
+  await chrome.runtime.sendMessage({ type: "POPUP_OPEN_MONITOR" });
+  window.close();
+});
 
 document.getElementById("btnReconnect").addEventListener("click", async () => {
   await chrome.runtime.sendMessage({ type: "POPUP_RECONNECT" });

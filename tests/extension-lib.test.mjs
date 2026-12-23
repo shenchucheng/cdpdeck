@@ -8,6 +8,12 @@ import { createOwnershipStore, formatGroupTitle, validateSessionId } from "../ex
 import { createLockManager } from "../extension/lib/locks.js";
 import { computeBackoffMs } from "../extension/lib/backoff.js";
 import { ERROR_CODES } from "../extension/lib/errors.js";
+import {
+  computeMonitorWindowBounds,
+  formatActivitySummary,
+  resolveMonitorTargetTab,
+  shouldStopScreencast
+} from "../extension/lib/monitor.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -121,5 +127,69 @@ describe("extension/lib pure modules", () => {
       const base = Math.min(1000 * Math.pow(2, attempt), 10000);
       assert.ok(v >= Math.floor(base * 0.8) && v <= Math.ceil(base * 1.2), `backoff=${v} base=${base}`);
     }
+  });
+
+  it("formats redacted Live Monitor summaries, computes bounds, resolves targets, and ref-counts screencast", () => {
+    // Secrets, query tokens, eval code, and local file paths must never leak into monitor summaries
+    const typeSecret = formatActivitySummary("type", { ref: "g1e5", text: "SuperSecret!", redactResult: true });
+    assert.equal(typeSecret, "输入 [g1e5]（已脱敏）");
+    assert.equal(typeSecret.includes("SuperSecret!"), false);
+
+    const typePlain = formatActivitySummary("type", { selector: "#q", text: "hello world" });
+    assert.equal(typePlain, "输入文本 #q");
+    assert.equal(typePlain.includes("hello world"), false);
+
+    const nav = formatActivitySummary("navigate", { url: "https://example.com/login?token=abc123" });
+    assert.equal(nav.includes("abc123"), false);
+    assert.equal(nav.includes("<redacted>"), true);
+
+    const ev = formatActivitySummary("evaluate", { expression: "document.cookie" });
+    assert.equal(ev, "执行页面脚本");
+    assert.equal(ev.includes("cookie"), false);
+
+    const up = formatActivitySummary("upload_file", { files: ["C:\\secret\\a.csv", "C:\\secret\\b.csv"] });
+    assert.equal(up, "静默上传 2 个文件");
+    assert.equal(up.includes("secret"), false);
+
+    assert.equal(formatActivitySummary("click", { ref: "g2e1" }, false, "OCCLUDED"), "点击 [g2e1]（OCCLUDED）");
+
+    // Window bounds placed at bottom-right and clamped >= 0
+    assert.deepEqual(computeMonitorWindowBounds({ left: 100, top: 50, width: 1920, height: 1080 }), {
+      width: 480,
+      height: 360,
+      left: 1516,
+      top: 746
+    });
+    assert.deepEqual(computeMonitorWindowBounds({ left: 0, top: 0, width: 200, height: 200 }), {
+      width: 480,
+      height: 360,
+      left: 0,
+      top: 0
+    });
+
+    // Screencast ref-counting across recording + monitor subscribers
+    const activeRecordings = new Map([[10, { recordingId: "r1" }]]);
+    const monitorSubscribersByTab = new Map([[10, new Set(["p1"])], [20, new Set(["p2"])]]);
+    assert.equal(shouldStopScreencast(10, { activeRecordings, monitorSubscribersByTab }), false);
+    assert.equal(shouldStopScreencast(20, { activeRecordings, monitorSubscribersByTab }), false);
+    monitorSubscribersByTab.get(20).clear();
+    assert.equal(shouldStopScreencast(20, { activeRecordings, monitorSubscribersByTab }), true);
+    activeRecordings.delete(10);
+    assert.equal(shouldStopScreencast(10, { activeRecordings, monitorSubscribersByTab }), false);
+    monitorSubscribersByTab.get(10).clear();
+    assert.equal(shouldStopScreencast(10, { activeRecordings, monitorSubscribersByTab }), true);
+
+    // Target resolution for auto / pin_session / pin_tab
+    const ownedTabs = [
+      { tabId: 1, sid: "s1", lastUsed: 10 },
+      { tabId: 2, sid: "s1", lastUsed: 30 },
+      { tabId: 3, sid: "s2", lastUsed: 20 }
+    ];
+    assert.equal(resolveMonitorTargetTab({ mode: "auto", lastActiveTabId: 1, ownedTabs }), 1);
+    assert.equal(resolveMonitorTargetTab({ mode: "auto", lastActiveTabId: 99, ownedTabs }), 2);
+    assert.equal(resolveMonitorTargetTab({ mode: "pin_session", pinnedSid: "s2", lastActiveTabId: 2, ownedTabs }), 3);
+    assert.equal(resolveMonitorTargetTab({ mode: "pin_session", pinnedSid: "s1", lastActiveTabId: 1, ownedTabs }), 1);
+    assert.equal(resolveMonitorTargetTab({ mode: "pin_tab", pinnedTabId: 3, ownedTabs }), 3);
+    assert.equal(resolveMonitorTargetTab({ mode: "pin_tab", pinnedTabId: 999, ownedTabs }), null);
   });
 });

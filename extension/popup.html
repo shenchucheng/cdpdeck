@@ -129,7 +129,10 @@
 <body>
   <div class="header">
     <div class="title">CDPDeck</div>
-    <div id="statusBadge" class="badge"><span class="dot"></span><span id="statusText">等待连接</span></div>
+    <div style="display:flex;align-items:center;gap:6px;">
+      <button id="btnOpenMonitor" class="btn" title="打开独立实况小窗（可一键画中画置顶）">实况小窗</button>
+      <div id="statusBadge" class="badge"><span class="dot"></span><span id="statusText">等待连接</span></div>
+    </div>
   </div>
 
   <div class="card">
@@ -153,6 +156,13 @@
         <div class="label-sub">默认关闭，仅在需要自动上传本地文件时开启</div>
       </label>
       <input type="checkbox" id="toggleFileUpload" />
+    </div>
+    <div class="row">
+      <label for="toggleAutoOpenMonitor">
+        <div class="label-title">AI 操作时自动弹出实况小窗</div>
+        <div class="label-sub">默认关闭，开启后在后台不抢焦点弹出</div>
+      </label>
+      <input type="checkbox" id="toggleAutoOpenMonitor" />
     </div>
     <div id="pauseWarning" style="display:none;color:#fbbf24;font-size:11px;margin-top:8px;"></div>
   </div>
