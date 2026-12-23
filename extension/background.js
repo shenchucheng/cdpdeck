@@ -79,6 +79,7 @@ const screencastTabs = new Set(); // tabIds with an active Page.startScreencast 
 const monitorPorts = new Map(); // port -> { mode, pinnedSid, pinnedTabId, subscribedTabId }
 const monitorSubscribersByTab = new Map(); // tabId -> Set<Port>
 let monitorWindowId = null;
+let monitorOpenInFlight = null;
 let lastActivity = null;
 let lastActiveTabId = null;
 
@@ -342,49 +343,73 @@ function configureMonitorPorts({ mode, pinnedSid = null, pinnedTabId = null }) {
 }
 
 async function openMonitorWindow({ focused = true, sid = null, tabId = null } = {}) {
-  const hashParts = [];
-  if (tabId != null && Number.isFinite(Number(tabId))) {
-    hashParts.push(`tab=${encodeURIComponent(String(Number(tabId)))}`);
-  } else if (typeof sid === "string" && sid.trim()) {
-    hashParts.push(`sid=${encodeURIComponent(sid.trim())}`);
+  if (monitorOpenInFlight) {
+    await monitorOpenInFlight.catch(() => {});
   }
-  const url = chrome.runtime.getURL("monitor.html") + (hashParts.length > 0 ? `#${hashParts.join("&")}` : "");
 
-  if (monitorWindowId != null) {
-    try {
-      await chrome.windows.get(monitorWindowId);
-      if (focused) {
-        await chrome.windows.update(monitorWindowId, { focused: true }).catch(() => {});
-      }
-      if (tabId != null && Number.isFinite(Number(tabId))) {
-        configureMonitorPorts({ mode: "pin_tab", pinnedTabId: Number(tabId), pinnedSid: sid || null });
-      } else if (typeof sid === "string" && sid.trim()) {
-        configureMonitorPorts({ mode: "pin_session", pinnedSid: sid.trim(), pinnedTabId: null });
-      }
-      return { ok: true, windowId: monitorWindowId, reused: true };
-    } catch {
-      monitorWindowId = null;
+  const run = async () => {
+    const hashParts = [];
+    if (tabId != null && Number.isFinite(Number(tabId))) {
+      hashParts.push(`tab=${encodeURIComponent(String(Number(tabId)))}`);
+    } else if (typeof sid === "string" && sid.trim()) {
+      hashParts.push(`sid=${encodeURIComponent(sid.trim())}`);
     }
-  }
+    const url = chrome.runtime.getURL("monitor.html") + (hashParts.length > 0 ? `#${hashParts.join("&")}` : "");
 
-  let refWin = null;
+    if (monitorWindowId != null) {
+      try {
+        await chrome.windows.get(monitorWindowId);
+        if (focused) {
+          await chrome.windows.update(monitorWindowId, { focused: true }).catch(() => {});
+        }
+        if (tabId != null && Number.isFinite(Number(tabId))) {
+          configureMonitorPorts({ mode: "pin_tab", pinnedTabId: Number(tabId), pinnedSid: sid || null });
+        } else if (typeof sid === "string" && sid.trim()) {
+          configureMonitorPorts({ mode: "pin_session", pinnedSid: sid.trim(), pinnedTabId: null });
+        }
+        return { ok: true, windowId: monitorWindowId, reused: true };
+      } catch {
+        monitorWindowId = null;
+      }
+    }
+
+    let refWin = null;
+    try {
+      refWin = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+    } catch {
+      refWin = null;
+    }
+    const bounds = computeMonitorWindowBounds(refWin);
+    let win;
+    try {
+      win = await chrome.windows.create({
+        url,
+        type: "popup",
+        width: bounds.width,
+        height: bounds.height,
+        left: bounds.left,
+        top: bounds.top,
+        focused: Boolean(focused)
+      });
+    } catch {
+      win = await chrome.windows.create({
+        url,
+        type: "popup",
+        width: bounds.width,
+        height: bounds.height,
+        focused: Boolean(focused)
+      });
+    }
+    monitorWindowId = win?.id ?? null;
+    return { ok: true, windowId: monitorWindowId, reused: false };
+  };
+
+  monitorOpenInFlight = run();
   try {
-    refWin = await chrome.windows.getLastFocused();
-  } catch {
-    refWin = null;
+    return await monitorOpenInFlight;
+  } finally {
+    monitorOpenInFlight = null;
   }
-  const bounds = computeMonitorWindowBounds(refWin);
-  const win = await chrome.windows.create({
-    url,
-    type: "popup",
-    width: bounds.width,
-    height: bounds.height,
-    left: bounds.left,
-    top: bounds.top,
-    focused: Boolean(focused)
-  });
-  monitorWindowId = win?.id ?? null;
-  return { ok: true, windowId: monitorWindowId, reused: false };
 }
 
 function updateActionBadge() {
@@ -1011,6 +1036,12 @@ async function notifyIndicator(tabId, active, color = "blue") {
   await Promise.race([work, new Promise((r) => setTimeout(r, 250))]);
 }
 
+function buildNewGroupOptions(tab) {
+  return tab?.windowId != null
+    ? { tabIds: [tab.id], createProperties: { windowId: tab.windowId } }
+    : { tabIds: [tab.id] };
+}
+
 async function ensureTabInSessionGroup(
   tab,
   sessionId,
@@ -1092,7 +1123,7 @@ async function ensureTabInSessionGroup(
             if (!pausedFlag && prevGroupMeta) {
               try {
                 const recreatedId = await boundedUndo(
-                  chrome.tabs.group({ tabIds: [tab.id] }),
+                  chrome.tabs.group(buildNewGroupOptions(tab)),
                   "recreate prev group"
                 );
                 if (!pausedFlag) {
@@ -1346,7 +1377,7 @@ async function ensureTabInSessionGroup(
                   if (pausedFlag || ownership.getTab(tab.id)) return;
                   if (prevGroupMeta) {
                     try {
-                      const recreatedId = await boundedLate(chrome.tabs.group({ tabIds: [tab.id] }));
+                      const recreatedId = await boundedLate(chrome.tabs.group(buildNewGroupOptions(tab)));
                       if (!pausedFlag) {
                         await boundedLate(
                           chrome.tabGroups.update(recreatedId, {
@@ -1386,7 +1417,7 @@ async function ensureTabInSessionGroup(
       } else {
         assertNotPausedSync();
         assertBoundNavGen(tab.id, ctx);
-        const groupCall = chrome.tabs.group({ tabIds: [tab.id] });
+        const groupCall = chrome.tabs.group(buildNewGroupOptions(tab));
         attachLateGroupCleanup(groupCall);
         groupId = await runGroupStep(groupCall, "group_new");
         groupedHere = true;

@@ -154,12 +154,10 @@ async function refresh() {
     btnMonitor.textContent = "实况";
     btnMonitor.title = "在独立小窗中实时查看此会话";
     btnMonitor.onclick = async () => {
-      await chrome.runtime.sendMessage({
-        type: "POPUP_OPEN_MONITOR",
+      await openMonitorFromPopup({
         sid: g.sessionId || null,
         tabId: g.firstTabId ?? null
       });
-      window.close();
     };
 
     const btnFocus = document.createElement("button");
@@ -268,9 +266,24 @@ bindToggleSetting("toggleEvaluate", "evaluateEnabled");
 bindToggleSetting("toggleFileUpload", "fileUploadEnabled");
 bindToggleSetting("toggleAutoOpenMonitor", "autoOpenMonitor");
 
+async function openMonitorFromPopup(extra = {}) {
+  try {
+    const res = await chrome.runtime.sendMessage({ type: "POPUP_OPEN_MONITOR", ...extra });
+    if (res && res.ok === false) {
+      lastSettingsError = `打开实况小窗失败: ${res.error || "未知错误"}`;
+      void refresh();
+      return;
+    }
+    lastSettingsError = "";
+    window.close();
+  } catch (err) {
+    lastSettingsError = `打开实况小窗失败: ${err?.message || err}`;
+    void refresh();
+  }
+}
+
 document.getElementById("btnOpenMonitor").addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "POPUP_OPEN_MONITOR" });
-  window.close();
+  await openMonitorFromPopup();
 });
 
 document.getElementById("btnReconnect").addEventListener("click", async () => {
