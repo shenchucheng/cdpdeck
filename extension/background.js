@@ -2229,7 +2229,7 @@ async function handleCommand(method, params = {}, ctx = null) {
     case "ping":
       return {
         ok: true,
-        version: chrome.runtime.getManifest?.().version_name || chrome.runtime.getManifest?.().version || "0.3.0-dev",
+        version: chrome.runtime.getManifest?.().version_name || chrome.runtime.getManifest?.().version || "0.3.0",
         protocol: BRIDGE_PROTOCOL_VERSION,
         enabled: settings.enabled,
         evaluateEnabled: settings.evaluateEnabled,
@@ -4352,7 +4352,7 @@ async function connectWs() {
           `cdpdeck-v2:leader-ext:${extensionId}:${msg.nonce}:${clientNonce}`
         );
         if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
-        const manifestVersion = chrome.runtime.getManifest?.().version_name || chrome.runtime.getManifest?.().version || "0.3.0-dev";
+        const manifestVersion = chrome.runtime.getManifest?.().version_name || chrome.runtime.getManifest?.().version || "0.3.0";
         socket.send(
           JSON.stringify({
             type: "hello",

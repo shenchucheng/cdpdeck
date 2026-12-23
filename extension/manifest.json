@@ -2,7 +2,6 @@
   "manifest_version": 3,
   "name": "CDPDeck",
   "version": "0.3.0",
-  "version_name": "0.3.0-dev",
   "minimum_chrome_version": "116",
   "description": "Connect local AI agents to your Chrome browser via MCP with per-conversation color-coded tab groups, background CDP control, and zero permission prompts.",
   "permissions": [

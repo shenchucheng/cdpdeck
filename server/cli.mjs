@@ -174,7 +174,7 @@ function readPkgVersion() {
       // ignore
     }
   }
-  return "0.3.0-dev";
+  return "0.3.0";
 }
 
 function printHelp() {

@@ -1,6 +1,6 @@
 [package]
 name = "cdpdeck"
-version = "0.3.0-dev"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "CDPDeck unified CLI, Daemon, WebSocket Hub, Recorder, and MCP backend"

@@ -61,7 +61,7 @@ export function loadServerConfig({ serverDir }) {
   const tokenFile = parsed.tokenFile
     ? path.resolve(configDir, parsed.tokenFile)
     : path.resolve(configDir, "..", "token");
-  const version = String(parsed.version || "0.2.0");
+  const version = String(parsed.version || "0.3.0");
 
   let token = process.env.CDPDECK_TOKEN || "";
   if (!token && fs.existsSync(tokenFile)) {
