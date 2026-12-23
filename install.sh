@@ -187,7 +187,7 @@ else
 fi
 
 EXT_ID="$(node "${SCRIPT_DIR}/tools/ext-id.mjs" "${SCRIPT_DIR}/extension/manifest.json")"
-PLUGIN_VERSION="$(node -e 'const fs=require("fs");console.log(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).version||"0.3.0")' "${SCRIPT_DIR}/plugin.json")"
+PLUGIN_VERSION="$(node -e 'const fs=require("fs");console.log(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).version||"0.4.0-dev")' "${SCRIPT_DIR}/plugin.json")"
 
 # Stage extension/, server/, and optional bin/ completely before replacing deployed directories
 STAGE_DIR="$(mktemp -d "${WSL_TARGET}/.stage.XXXXXX")"

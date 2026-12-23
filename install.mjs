@@ -292,7 +292,7 @@ async function installViaWsl(opts) {
   const extId = execFileSync(process.execPath, [path.join(SCRIPT_DIR, "tools", "ext-id.mjs"), path.join(SCRIPT_DIR, "extension", "manifest.json")], {
     encoding: "utf8"
   }).trim();
-  const pluginVersion = JSON.parse(fs.readFileSync(path.join(SCRIPT_DIR, "plugin.json"), "utf8")).version || "0.3.0";
+  const pluginVersion = JSON.parse(fs.readFileSync(path.join(SCRIPT_DIR, "plugin.json"), "utf8")).version || "0.4.0-dev";
   const winProfile = execFileSync("/mnt/c/Windows/System32/cmd.exe", ["/c", "echo %USERPROFILE%"], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"]
@@ -453,7 +453,7 @@ async function installNative(opts) {
     [path.join(SCRIPT_DIR, "tools", "ext-id.mjs"), path.join(SCRIPT_DIR, "extension", "manifest.json")],
     { encoding: "utf8" }
   ).trim();
-  const pluginVersion = JSON.parse(fs.readFileSync(path.join(SCRIPT_DIR, "plugin.json"), "utf8")).version || "0.3.0";
+  const pluginVersion = JSON.parse(fs.readFileSync(path.join(SCRIPT_DIR, "plugin.json"), "utf8")).version || "0.4.0-dev";
 
   // Stage extension/, server/, and optional bin/
   const stageDir = fs.mkdtempSync(path.join(targetDir, ".stage-"));
