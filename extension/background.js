@@ -15,6 +15,8 @@ import { computeBackoffMs } from "./lib/backoff.js";
 import {
   computeMonitorWindowBounds,
   formatActivitySummary,
+  monitorKeyFor,
+  parseMonitorHash,
   resolveMonitorTargetTab,
   shouldStopScreencast
 } from "./lib/monitor.js";
@@ -76,10 +78,11 @@ let pauseSettingGen = 0;
 let pauseRetryTimer = null;
 const activeRecordings = new Map(); // tabId -> { recordingId, sid, tabId, startedAt, frameCount, title }
 const screencastTabs = new Set(); // tabIds with an active Page.startScreencast session
-const monitorPorts = new Map(); // port -> { mode, pinnedSid, pinnedTabId, subscribedTabId }
+const monitorPorts = new Map(); // port -> { key, boundSid, mode, pinnedSid, pinnedTabId, subscribedTabId }
 const monitorSubscribersByTab = new Map(); // tabId -> Set<Port>
-let monitorWindowId = null;
-let monitorOpenInFlight = null;
+const monitorWindowsByKey = new Map(); // key ("auto" | "sid:<sid>") -> windowId
+const monitorOpenInFlightByKey = new Map(); // key -> Promise
+const lastActivityBySid = new Map(); // sid -> activity
 let lastActivity = null;
 let lastActiveTabId = null;
 
@@ -256,22 +259,41 @@ async function buildMonitorSnapshot(portInfo) {
     groupSeen.get(entry.sid).tabCount += 1;
   }
   ownedTabs.sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0));
+  const boundSid = typeof portInfo.boundSid === "string" && portInfo.boundSid.trim() ? portInfo.boundSid.trim() : null;
+  const visibleTabs = boundSid ? ownedTabs.filter((t) => t.sid === boundSid) : ownedTabs;
+  const effectiveLastActiveTabId =
+    boundSid && lastActiveTabId != null && !visibleTabs.some((t) => t.tabId === lastActiveTabId)
+      ? null
+      : lastActiveTabId;
   const activeTabId = resolveMonitorTargetTab({
     mode: portInfo.mode,
     pinnedTabId: portInfo.pinnedTabId,
-    pinnedSid: portInfo.pinnedSid,
-    lastActiveTabId,
-    ownedTabs
+    pinnedSid: boundSid || portInfo.pinnedSid,
+    lastActiveTabId: effectiveLastActiveTabId,
+    ownedTabs: visibleTabs
   });
+  const boundGroup = boundSid
+    ? groupSeen.get(boundSid) || {
+        sessionId: boundSid,
+        title: ownership.getTitle(boundSid) || formatGroupTitle(boundSid),
+        color: hashSessionColor(boundSid),
+        tabCount: 0,
+        firstTabId: null,
+        windowId: null
+      }
+    : null;
   return {
     type: "state",
     connected: wsConnected,
     paused: pausedFlag,
     activeTabId,
-    tabs: ownedTabs,
-    groups: Array.from(groupSeen.values()),
-    recordingTabIds: Array.from(activeRecordings.keys()),
-    lastActivity,
+    tabs: visibleTabs,
+    groups: boundSid ? (boundGroup ? [boundGroup] : []) : Array.from(groupSeen.values()),
+    boundSid,
+    boundGroup,
+    key: portInfo.key || monitorKeyFor(boundSid),
+    recordingTabIds: Array.from(activeRecordings.keys()).filter((id) => !boundSid || visibleTabs.some((t) => t.tabId === id)),
+    lastActivity: boundSid ? lastActivityBySid.get(boundSid) || null : lastActivity,
     mode: portInfo.mode,
     pinnedSid: portInfo.pinnedSid,
     pinnedTabId: portInfo.pinnedTabId
@@ -324,7 +346,11 @@ function syncAllMonitorPorts({ startStream = true } = {}) {
 }
 
 function broadcastMonitorActivity(activity) {
-  for (const port of Array.from(monitorPorts.keys())) {
+  if (activity?.sid) {
+    lastActivityBySid.set(activity.sid, activity);
+  }
+  for (const [port, info] of Array.from(monitorPorts.entries())) {
+    if (info.boundSid && info.boundSid !== activity?.sid) continue;
     try {
       port.postMessage({ type: "activity", activity });
     } catch {
@@ -333,43 +359,89 @@ function broadcastMonitorActivity(activity) {
   }
 }
 
-function configureMonitorPorts({ mode, pinnedSid = null, pinnedTabId = null }) {
+function configureMonitorPortsForKey(key, { mode, pinnedSid = null, pinnedTabId = null }) {
   for (const info of monitorPorts.values()) {
+    if ((info.key || monitorKeyFor(info.boundSid)) !== key) continue;
     info.mode = mode;
     info.pinnedSid = pinnedSid;
     info.pinnedTabId = pinnedTabId;
   }
-  syncAllMonitorPorts({ startStream: !pausedFlag });
+  for (const [port, info] of Array.from(monitorPorts.entries())) {
+    if ((info.key || monitorKeyFor(info.boundSid)) !== key) continue;
+    void syncPortSubscription(port, { startStream: !pausedFlag });
+  }
+}
+
+async function discoverMonitorWindows() {
+  for (const [key, wid] of Array.from(monitorWindowsByKey.entries())) {
+    try {
+      await chrome.windows.get(wid);
+    } catch {
+      monitorWindowsByKey.delete(key);
+    }
+  }
+  const monitorBase = chrome.runtime.getURL("monitor.html");
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({ url: `${monitorBase}*` });
+  } catch {
+    tabs = [];
+  }
+  for (const t of tabs) {
+    if (t.windowId == null) continue;
+    let hash = "";
+    try {
+      hash = new URL(t.url || "").hash;
+    } catch {
+      hash = "";
+    }
+    const parsed = parseMonitorHash(hash);
+    if (!monitorWindowsByKey.has(parsed.key)) {
+      monitorWindowsByKey.set(parsed.key, t.windowId);
+    }
+  }
+  return tabs;
 }
 
 async function openMonitorWindow({ focused = true, sid = null, tabId = null } = {}) {
-  if (monitorOpenInFlight) {
-    await monitorOpenInFlight.catch(() => {});
+  const numTabId = tabId != null && Number.isFinite(Number(tabId)) ? Number(tabId) : null;
+  let boundSid = typeof sid === "string" && sid.trim() ? sid.trim() : null;
+  if (!boundSid && numTabId != null) {
+    boundSid = ownership.getTab(numTabId)?.sid || null;
+  }
+  const key = monitorKeyFor(boundSid);
+
+  const prevInFlight = monitorOpenInFlightByKey.get(key);
+  if (prevInFlight) {
+    await prevInFlight.catch(() => {});
   }
 
   const run = async () => {
+    await discoverMonitorWindows();
     const hashParts = [];
-    if (tabId != null && Number.isFinite(Number(tabId))) {
-      hashParts.push(`tab=${encodeURIComponent(String(Number(tabId)))}`);
-    } else if (typeof sid === "string" && sid.trim()) {
-      hashParts.push(`sid=${encodeURIComponent(sid.trim())}`);
+    if (boundSid) {
+      hashParts.push(`sid=${encodeURIComponent(boundSid)}`);
+    }
+    if (numTabId != null) {
+      hashParts.push(`tab=${encodeURIComponent(String(numTabId))}`);
     }
     const url = chrome.runtime.getURL("monitor.html") + (hashParts.length > 0 ? `#${hashParts.join("&")}` : "");
 
-    if (monitorWindowId != null) {
+    const existingWinId = monitorWindowsByKey.get(key);
+    if (existingWinId != null) {
       try {
-        await chrome.windows.get(monitorWindowId);
+        await chrome.windows.get(existingWinId);
         if (focused) {
-          await chrome.windows.update(monitorWindowId, { focused: true }).catch(() => {});
+          await chrome.windows.update(existingWinId, { focused: true }).catch(() => {});
         }
-        if (tabId != null && Number.isFinite(Number(tabId))) {
-          configureMonitorPorts({ mode: "pin_tab", pinnedTabId: Number(tabId), pinnedSid: sid || null });
-        } else if (typeof sid === "string" && sid.trim()) {
-          configureMonitorPorts({ mode: "pin_session", pinnedSid: sid.trim(), pinnedTabId: null });
+        if (numTabId != null) {
+          configureMonitorPortsForKey(key, { mode: "pin_tab", pinnedTabId: numTabId, pinnedSid: boundSid });
+        } else if (boundSid) {
+          configureMonitorPortsForKey(key, { mode: "pin_session", pinnedSid: boundSid, pinnedTabId: null });
         }
-        return { ok: true, windowId: monitorWindowId, reused: true };
+        return { ok: true, windowId: existingWinId, key, sid: boundSid, reused: true };
       } catch {
-        monitorWindowId = null;
+        monitorWindowsByKey.delete(key);
       }
     }
 
@@ -379,7 +451,8 @@ async function openMonitorWindow({ focused = true, sid = null, tabId = null } = 
     } catch {
       refWin = null;
     }
-    const bounds = computeMonitorWindowBounds(refWin);
+    const slotIndex = monitorWindowsByKey.size;
+    const bounds = computeMonitorWindowBounds(refWin, { slotIndex });
     let win;
     try {
       win = await chrome.windows.create({
@@ -400,23 +473,33 @@ async function openMonitorWindow({ focused = true, sid = null, tabId = null } = 
         focused: Boolean(focused)
       });
     }
-    monitorWindowId = win?.id ?? null;
-    return { ok: true, windowId: monitorWindowId, reused: false };
+    const createdId = win?.id ?? null;
+    if (createdId != null) {
+      monitorWindowsByKey.set(key, createdId);
+    }
+    return { ok: true, windowId: createdId, key, sid: boundSid, reused: false };
   };
 
-  monitorOpenInFlight = run();
+  const p = run();
+  monitorOpenInFlightByKey.set(key, p);
   try {
-    return await monitorOpenInFlight;
+    return await p;
   } finally {
-    monitorOpenInFlight = null;
+    if (monitorOpenInFlightByKey.get(key) === p) {
+      monitorOpenInFlightByKey.delete(key);
+    }
   }
 }
 
-async function closeMonitorWindow() {
+async function closeMonitorWindow({ sid = null } = {}) {
+  const targetSid = typeof sid === "string" && sid.trim() ? sid.trim() : null;
+  const targetKey = targetSid ? monitorKeyFor(targetSid) : null;
+  const allTabs = await discoverMonitorWindows();
   const closedWinIds = new Set();
-  if (monitorWindowId != null) {
-    const wid = monitorWindowId;
-    monitorWindowId = null;
+
+  for (const [key, wid] of Array.from(monitorWindowsByKey.entries())) {
+    if (targetKey && key !== targetKey) continue;
+    monitorWindowsByKey.delete(key);
     try {
       await chrome.windows.remove(wid);
       closedWinIds.add(wid);
@@ -424,18 +507,21 @@ async function closeMonitorWindow() {
       // window may already be closed
     }
   }
-  const monitorBase = chrome.runtime.getURL("monitor.html");
-  let remainingTabs = [];
-  try {
-    remainingTabs = await chrome.tabs.query({ url: `${monitorBase}*` });
-  } catch {
-    remainingTabs = [];
-  }
-  for (const t of remainingTabs) {
+
+  for (const t of allTabs) {
+    let hash = "";
+    try {
+      hash = new URL(t.url || "").hash;
+    } catch {
+      hash = "";
+    }
+    const parsed = parseMonitorHash(hash);
+    if (targetKey && parsed.key !== targetKey) continue;
     if (t.windowId != null && !closedWinIds.has(t.windowId)) {
       try {
         await chrome.windows.remove(t.windowId);
         closedWinIds.add(t.windowId);
+        monitorWindowsByKey.delete(parsed.key);
         continue;
       } catch {
         // fallback to closing tab directly
@@ -446,33 +532,51 @@ async function closeMonitorWindow() {
       closedWinIds.add(`tab:${t.id}`);
     }
   }
-  monitorWindowId = null;
-  return { ok: true, closed: closedWinIds.size > 0, closedCount: closedWinIds.size };
+
+  return { ok: true, closed: closedWinIds.size > 0, closedCount: closedWinIds.size, sid: targetSid };
 }
 
-async function getMonitorStatus() {
-  let liveWinId = null;
-  if (monitorWindowId != null) {
-    try {
-      const w = await chrome.windows.get(monitorWindowId);
-      liveWinId = w?.id ?? null;
-    } catch {
-      monitorWindowId = null;
-    }
+async function maybeAutoCloseSessionMonitor(sid) {
+  const cleanSid = typeof sid === "string" && sid.trim() ? sid.trim() : null;
+  if (!cleanSid) return;
+  if (ownership.getSessionTabs(cleanSid).length > 0) return;
+  lastActivityBySid.delete(cleanSid);
+  await closeMonitorWindow({ sid: cleanSid });
+}
+
+async function getMonitorStatus({ sid = null } = {}) {
+  const targetSid = typeof sid === "string" && sid.trim() ? sid.trim() : null;
+  const targetKey = targetSid ? monitorKeyFor(targetSid) : null;
+  await discoverMonitorWindows();
+
+  const portCountsByKey = new Map();
+  for (const info of monitorPorts.values()) {
+    const k = info.key || monitorKeyFor(info.boundSid);
+    portCountsByKey.set(k, (portCountsByKey.get(k) || 0) + 1);
   }
-  if (liveWinId == null) {
-    const monitorBase = chrome.runtime.getURL("monitor.html");
-    try {
-      const tabs = await chrome.tabs.query({ url: `${monitorBase}*` });
-      if (tabs.length > 0 && tabs[0].windowId != null) {
-        liveWinId = tabs[0].windowId;
-        monitorWindowId = liveWinId;
-      }
-    } catch {
-      // ignore
-    }
+
+  const windows = [];
+  for (const [key, windowId] of monitorWindowsByKey.entries()) {
+    if (targetKey && key !== targetKey) continue;
+    windows.push({
+      key,
+      sid: key.startsWith("sid:") ? key.slice(4) : null,
+      windowId,
+      connectedClients: portCountsByKey.get(key) || 0
+    });
   }
-  const snap = await buildMonitorSnapshot({ mode: "auto", pinnedSid: null, pinnedTabId: null });
+
+  const connectedClients = targetKey
+    ? portCountsByKey.get(targetKey) || 0
+    : monitorPorts.size;
+
+  const snap = await buildMonitorSnapshot({
+    key: targetKey || "auto",
+    boundSid: targetSid,
+    mode: targetSid ? "pin_session" : "auto",
+    pinnedSid: targetSid,
+    pinnedTabId: null
+  });
   let autoOpenMonitor = false;
   try {
     const s = await getSettings();
@@ -482,11 +586,13 @@ async function getMonitorStatus() {
   }
   return {
     ok: true,
-    open: Boolean(liveWinId != null || monitorPorts.size > 0),
-    windowId: liveWinId,
-    connectedClients: monitorPorts.size,
+    open: Boolean(windows.length > 0 || connectedClients > 0),
+    windowId: windows[0]?.windowId ?? null,
+    windows,
+    connectedClients,
     activeTabId: snap.activeTabId ?? null,
-    autoOpenMonitor
+    autoOpenMonitor,
+    sid: targetSid
   };
 }
 
@@ -2558,6 +2664,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  const removedSid = ownership.getTab(tabId)?.sid || null;
   unsubscribeMonitorsForTab(tabId);
   screencastTabs.delete(tabId);
   if (lastActiveTabId === tabId) lastActiveTabId = null;
@@ -2576,12 +2683,19 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   } else {
     removedBeforeRefGenLoad.add(tabId);
   }
-  void ownership.release(tabId).finally(() => syncAllMonitorPorts({ startStream: !pausedFlag }));
+  void ownership.release(tabId).finally(() => {
+    syncAllMonitorPorts({ startStream: !pausedFlag });
+    if (removedSid) {
+      void maybeAutoCloseSessionMonitor(removedSid);
+    }
+  });
 });
 
 chrome.windows.onRemoved.addListener((windowId) => {
-  if (monitorWindowId === windowId) {
-    monitorWindowId = null;
+  for (const [key, wid] of Array.from(monitorWindowsByKey.entries())) {
+    if (wid === windowId) {
+      monitorWindowsByKey.delete(key);
+    }
   }
 });
 
@@ -4287,6 +4401,7 @@ async function handleCommand(method, params = {}, ctx = null) {
         await stopTabRecording(tabId, { reason: "tab_closed", notifyLeader: true, stopCdp: true });
         if (entry.origin === "attached") {
           await releaseAttachedTab(tabId, ctx, { strict: true });
+          void maybeAutoCloseSessionMonitor(sid);
           return { ok: true, tabId, released: true };
         }
         await ungroupTabBeforeRemove(tabId, ctx, "close_tab_ungroup");
@@ -4305,6 +4420,7 @@ async function handleCommand(method, params = {}, ctx = null) {
         tabRefGen.delete(tabId);
         void saveRefGens();
         await runCtxStorage(ownership.release(tabId), ctx, "close_tab_release");
+        void maybeAutoCloseSessionMonitor(sid);
         return { ok: true, closedTabId: tabId, released: false };
       });
     }
@@ -4391,6 +4507,7 @@ async function handleCommand(method, params = {}, ctx = null) {
         await runCtxStorage(ownership.clearSession(sid), ctx, "clear_session");
       }
       assertContextActive(ctx);
+      await maybeAutoCloseSessionMonitor(sid);
       return { ok: failedTabIds.length === 0, sessionId: sid, closedTabIds, releasedTabIds, failedTabIds };
     }
 
@@ -4681,11 +4798,15 @@ async function handleCommand(method, params = {}, ctx = null) {
       return openMonitorWindow({ focused: Boolean(params.focused), sid, tabId });
     }
 
-    case "monitor_close":
-      return closeMonitorWindow();
+    case "monitor_close": {
+      const sid = typeof params.sessionId === "string" && params.sessionId.trim() ? params.sessionId.trim() : null;
+      return closeMonitorWindow({ sid });
+    }
 
-    case "monitor_status":
-      return getMonitorStatus();
+    case "monitor_status": {
+      const sid = typeof params.sessionId === "string" && params.sessionId.trim() ? params.sessionId.trim() : null;
+      return getMonitorStatus({ sid });
+    }
 
     default:
       throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `Unknown bridge method: ${method}`);
@@ -5034,20 +5155,23 @@ async function connectWs() {
           }
           broadcastMonitorActivity(lastActivity);
           syncAllMonitorPorts({ startStream: !pausedFlag });
-          if (
-            cmdOk &&
-            !pausedFlag &&
-            monitorPorts.size === 0 &&
-            monitorWindowId == null &&
-            MONITOR_AUTO_OPEN_METHODS.has(msg.method)
-          ) {
-            void getSettings()
-              .then((s) => {
-                if (s.autoOpenMonitor && !pausedFlag && monitorPorts.size === 0 && monitorWindowId == null) {
-                  void openMonitorWindow({ focused: false });
-                }
-              })
-              .catch(() => {});
+          if (cmdOk && !pausedFlag && MONITOR_AUTO_OPEN_METHODS.has(msg.method)) {
+            const actSid = typeof p.sessionId === "string" && p.sessionId.trim() ? p.sessionId.trim() : null;
+            const actKey = monitorKeyFor(actSid);
+            if (!monitorWindowsByKey.has(actKey) && !monitorWindowsByKey.has("auto")) {
+              void getSettings()
+                .then((s) => {
+                  if (
+                    s.autoOpenMonitor &&
+                    !pausedFlag &&
+                    !monitorWindowsByKey.has(actKey) &&
+                    !monitorWindowsByKey.has("auto")
+                  ) {
+                    void openMonitorWindow({ focused: false, sid: actSid });
+                  }
+                })
+                .catch(() => {});
+            }
           }
         }
       }
@@ -5107,7 +5231,7 @@ chrome.runtime.onStartup.addListener(() => void ensureReady().then(() => connect
 
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "cdpdeck-monitor") return;
-  const info = { mode: "auto", pinnedSid: null, pinnedTabId: null, subscribedTabId: null };
+  const info = { key: "auto", boundSid: null, mode: "auto", pinnedSid: null, pinnedTabId: null, subscribedTabId: null };
   monitorPorts.set(port, info);
 
   void ensureReady()
@@ -5117,8 +5241,11 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener((msg) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "MONITOR_CONFIGURE") {
-      info.mode = msg.mode === "pin_tab" || msg.mode === "pin_session" ? msg.mode : "auto";
-      info.pinnedSid = typeof msg.pinnedSid === "string" && msg.pinnedSid ? msg.pinnedSid : null;
+      const boundSid = typeof msg.boundSid === "string" && msg.boundSid.trim() ? msg.boundSid.trim() : null;
+      info.boundSid = boundSid;
+      info.key = monitorKeyFor(boundSid);
+      info.mode = msg.mode === "pin_tab" || msg.mode === "pin_session" ? msg.mode : boundSid ? "pin_session" : "auto";
+      info.pinnedSid = boundSid || (typeof msg.pinnedSid === "string" && msg.pinnedSid ? msg.pinnedSid : null);
       info.pinnedTabId = msg.pinnedTabId != null && Number.isFinite(Number(msg.pinnedTabId)) ? Number(msg.pinnedTabId) : null;
       void ensureReady()
         .then(() => syncPortSubscription(port, { startStream: !pausedFlag }))
@@ -5207,7 +5334,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         groups: agyGroups,
         activeRecordings: Array.from(activeRecordings.values()).map((r) => ({ ...r })),
         remainingAttached: getTrackedDebuggerTabs(),
-        monitorOpen: monitorWindowId != null
+        monitorOpen: monitorWindowsByKey.size > 0
       });
     } else if (msg.type === "POPUP_SET_SETTINGS") {
       const response = await locks.withLock("popup:settings", async () => {
@@ -5471,6 +5598,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             ownership.removeGroupId(msg.groupId).catch(() => {}),
             new Promise((r) => setTimeout(r, 1000))
           ]);
+        }
+        if (expectedGroupSid) {
+          void maybeAutoCloseSessionMonitor(expectedGroupSid);
         }
         if (anyFailed) {
           sendResponse({ ok: false, retryable: true, error: failedErrors.join("; ") });

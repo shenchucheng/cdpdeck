@@ -11,6 +11,8 @@ import { ERROR_CODES } from "../extension/lib/errors.js";
 import {
   computeMonitorWindowBounds,
   formatActivitySummary,
+  monitorKeyFor,
+  parseMonitorHash,
   resolveMonitorTargetTab,
   shouldStopScreencast
 } from "../extension/lib/monitor.js";
@@ -191,5 +193,34 @@ describe("extension/lib pure modules", () => {
     assert.equal(resolveMonitorTargetTab({ mode: "pin_session", pinnedSid: "s1", lastActiveTabId: 1, ownedTabs }), 1);
     assert.equal(resolveMonitorTargetTab({ mode: "pin_tab", pinnedTabId: 3, ownedTabs }), 3);
     assert.equal(resolveMonitorTargetTab({ mode: "pin_tab", pinnedTabId: 999, ownedTabs }), null);
+
+    // Per-group key, hash parsing, and staggered bounds for multi-window monitors
+    assert.equal(monitorKeyFor(null), "auto");
+    assert.equal(monitorKeyFor("  sess-a "), "sid:sess-a");
+    assert.deepEqual(parseMonitorHash(""), {
+      key: "auto",
+      boundSid: null,
+      mode: "auto",
+      pinnedSid: null,
+      pinnedTabId: null
+    });
+    assert.deepEqual(parseMonitorHash("#sid=sess-a"), {
+      key: "sid:sess-a",
+      boundSid: "sess-a",
+      mode: "pin_session",
+      pinnedSid: "sess-a",
+      pinnedTabId: null
+    });
+    assert.deepEqual(parseMonitorHash("#sid=sess-a&tab=42"), {
+      key: "sid:sess-a",
+      boundSid: "sess-a",
+      mode: "pin_tab",
+      pinnedSid: "sess-a",
+      pinnedTabId: 42
+    });
+    const b0 = computeMonitorWindowBounds({ left: 100, top: 50, width: 1920, height: 1080 }, { slotIndex: 0 });
+    const b1 = computeMonitorWindowBounds({ left: 100, top: 50, width: 1920, height: 1080 }, { slotIndex: 1 });
+    assert.equal(b0.left, b1.left);
+    assert.ok(b1.top < b0.top, "slotIndex=1 should stagger above slotIndex=0");
   });
 });

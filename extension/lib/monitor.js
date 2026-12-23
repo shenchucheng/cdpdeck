@@ -104,20 +104,56 @@ export function formatActivitySummary(method, params = {}, ok = true, errCode = 
   return text;
 }
 
-export function computeMonitorWindowBounds(refWin, { width = 480, height = 360, margin = 24 } = {}) {
+export function monitorKeyFor(sid) {
+  return typeof sid === "string" && sid.trim() ? `sid:${sid.trim()}` : "auto";
+}
+
+export function parseMonitorHash(rawHash) {
+  const hash = String(rawHash || "").replace(/^#/, "");
+  const params = new URLSearchParams(hash);
+  const rawTab = params.get("tab");
+  const rawSid = params.get("sid");
+  const boundSid = rawSid && rawSid.trim() ? rawSid.trim() : null;
+  const pinnedTabId = rawTab && /^\d+$/.test(rawTab) ? Number(rawTab) : null;
+  const key = monitorKeyFor(boundSid);
+  if (pinnedTabId != null) {
+    return { key, boundSid, mode: "pin_tab", pinnedTabId, pinnedSid: boundSid };
+  }
+  if (boundSid) {
+    return { key, boundSid, mode: "pin_session", pinnedSid: boundSid, pinnedTabId: null };
+  }
+  return { key: "auto", boundSid: null, mode: "auto", pinnedSid: null, pinnedTabId: null };
+}
+
+export function computeMonitorWindowBounds(refWin, { width = 480, height = 360, margin = 24, slotIndex = 0 } = {}) {
   const safeW = Math.max(320, Math.round(Number(width) || 480));
   const safeH = Math.max(240, Math.round(Number(height) || 360));
   const safeMargin = Math.max(0, Math.round(Number(margin) || 24));
+  const slot = Math.max(0, Math.floor(Number(slotIndex) || 0));
   const winLeft = Number.isFinite(refWin?.left) ? refWin.left : 0;
   const winTop = Number.isFinite(refWin?.top) ? refWin.top : 0;
   const winW = Number.isFinite(refWin?.width) && refWin.width > 0 ? refWin.width : 1280;
   const winH = Number.isFinite(refWin?.height) && refWin.height > 0 ? refWin.height : 800;
 
+  const baseLeft = Math.max(0, Math.round(winLeft + winW - safeW - safeMargin));
+  const baseTop = Math.max(0, Math.round(winTop + winH - safeH - safeMargin));
+  if (slot === 0) {
+    return { width: safeW, height: safeH, left: baseLeft, top: baseTop };
+  }
+
+  const minLeft = Math.max(0, Math.round(winLeft + safeMargin));
+  const minTop = Math.max(0, Math.round(winTop + safeMargin));
+  const stackedTop = Math.round(baseTop - slot * (safeH + 16));
+  if (stackedTop >= minTop) {
+    return { width: safeW, height: safeH, left: baseLeft, top: stackedTop };
+  }
+
+  const cascade = (slot % 6) * 36;
   return {
     width: safeW,
     height: safeH,
-    left: Math.max(0, Math.round(winLeft + winW - safeW - safeMargin)),
-    top: Math.max(0, Math.round(winTop + winH - safeH - safeMargin))
+    left: Math.max(minLeft, baseLeft - cascade),
+    top: Math.max(minTop, baseTop - cascade)
   };
 }
 

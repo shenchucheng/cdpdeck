@@ -156,7 +156,7 @@ async function refresh() {
     btnMonitor.onclick = async () => {
       await openMonitorFromPopup({
         sid: g.sessionId || null,
-        tabId: g.firstTabId ?? null
+        tabId: null
       });
     };
 

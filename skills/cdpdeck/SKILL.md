@@ -43,9 +43,9 @@ Use the **CDPDeck CLI (`cdpdeck`)** (backed by a persistent background Daemon; o
      - `cdpdeck eval -s <sid> "<expr>"` (requires `evaluateEnabled` ON in popup)
      - `cdpdeck record start -s <sid> [--format mp4|webm|gif|frames] [--max-duration 180] [--filename demo]`
      - `cdpdeck record status -s <sid>` / `cdpdeck record stop -s <sid>`
-   - **Live Monitor Window**:
-     - `cdpdeck monitor open [--focus] [-s <sid>] [--tab <id>]` (defaults to background auto-follow across sessions)
-     - `cdpdeck monitor status` / `cdpdeck monitor close`
+   - **Live Monitor Window (per Tab Group, multi-window, auto-closes with group)**:
+     - `cdpdeck monitor open [-s <sid>] [--tab <id>] [--focus]` (with `-s`, binds 1:1 to that Tab Group and auto-closes when the group empties; without `-s`, opens global auto-follow)
+     - `cdpdeck monitor status [-s <sid>]` / `cdpdeck monitor close [-s <sid>]`
 4. **Zero-Plaintext Password Input with KeyVault**:
    - Never inject plaintext secrets into tool arguments. Combine KeyVault `exec_with_secrets` (`stdin_secret_ref` or `env_map`) with `cdpdeck type --stdin` (or `--from-env`) **and optional (recommended) `--expect-origin`**:
      ```bash

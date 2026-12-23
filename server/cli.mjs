@@ -224,9 +224,9 @@ Commands:
   record status
   record stop
 
-  monitor [open] [--focus] [-s <sid>] [--tab <id>]
-  monitor status
-  monitor close
+  monitor [open] [-s <sid>] [--tab <id>] [--focus]
+  monitor status [-s <sid>]
+  monitor close [-s <sid>]
 
 KeyVault / Secret Pipe Example:
   cdpdeck type g1e5 -s sess-1 --stdin --clear --expect-origin https://example.com
@@ -538,16 +538,16 @@ async function runCli(argv) {
 
   if (cmd === "monitor") {
     const sub = positionals[1] || "open";
+    const explicitSid =
+      typeof flags.s === "string" && flags.s.trim()
+        ? flags.s.trim()
+        : typeof flags.session === "string" && flags.session.trim()
+          ? flags.session.trim()
+          : undefined;
     let method;
     let params = {};
     if (sub === "open") {
       method = "monitor_open";
-      const explicitSid =
-        typeof flags.s === "string" && flags.s.trim()
-          ? flags.s.trim()
-          : typeof flags.session === "string" && flags.session.trim()
-            ? flags.session.trim()
-            : undefined;
       params = {
         focused: Boolean(flags.focus || flags.focused),
         ...(explicitSid ? { sessionId: explicitSid } : {}),
@@ -555,8 +555,10 @@ async function runCli(argv) {
       };
     } else if (sub === "close") {
       method = "monitor_close";
+      params = explicitSid ? { sessionId: explicitSid } : {};
     } else if (sub === "status") {
       method = "monitor_status";
+      params = explicitSid ? { sessionId: explicitSid } : {};
     } else {
       throw new BridgeError(
         ERROR_CODES.INVALID_PARAMS,

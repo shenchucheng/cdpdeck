@@ -1,5 +1,8 @@
 const statusBadge = document.getElementById("statusBadge");
 const statusText = document.getElementById("statusText");
+const groupPill = document.getElementById("groupPill");
+const groupDot = document.getElementById("groupDot");
+const groupTitleEl = document.getElementById("groupTitle");
 const targetSelect = document.getElementById("targetSelect");
 const btnPip = document.getElementById("btnPip");
 const btnFocus = document.getElementById("btnFocus");
@@ -30,16 +33,32 @@ function parseInitialConfig() {
   const params = new URLSearchParams(hash);
   const rawTab = params.get("tab");
   const rawSid = params.get("sid");
-  if (rawTab && /^\d+$/.test(rawTab)) {
-    return { mode: "pin_tab", pinnedTabId: Number(rawTab), pinnedSid: rawSid || null };
+  const boundSid = rawSid && rawSid.trim() ? rawSid.trim() : null;
+  const pinnedTabId = rawTab && /^\d+$/.test(rawTab) ? Number(rawTab) : null;
+  if (pinnedTabId != null) {
+    return {
+      key: boundSid ? `sid:${boundSid}` : "auto",
+      boundSid,
+      mode: "pin_tab",
+      pinnedTabId,
+      pinnedSid: boundSid
+    };
   }
-  if (rawSid && rawSid.trim()) {
-    return { mode: "pin_session", pinnedSid: rawSid.trim(), pinnedTabId: null };
+  if (boundSid) {
+    return {
+      key: `sid:${boundSid}`,
+      boundSid,
+      mode: "pin_session",
+      pinnedSid: boundSid,
+      pinnedTabId: null
+    };
   }
-  return { mode: "auto", pinnedSid: null, pinnedTabId: null };
+  return { key: "auto", boundSid: null, mode: "auto", pinnedSid: null, pinnedTabId: null };
 }
 
-let desiredConfig = parseInitialConfig();
+const initialConfig = parseInitialConfig();
+const boundSid = initialConfig.boundSid;
+let desiredConfig = { ...initialConfig };
 
 function drawPlaceholderCard(title, sub) {
   const w = canvas.width || 960;
@@ -128,6 +147,25 @@ function renderTargetSelect(state) {
   const currentVal = selectValueForConfig(desiredConfig);
   while (targetSelect.firstChild) targetSelect.removeChild(targetSelect.firstChild);
 
+  if (boundSid) {
+    const groupAutoOpt = document.createElement("option");
+    groupAutoOpt.value = `sid:${boundSid}`;
+    groupAutoOpt.textContent = "本组自动跟随";
+    targetSelect.appendChild(groupAutoOpt);
+
+    for (const t of state.tabs || []) {
+      const opt = document.createElement("option");
+      opt.value = `tab:${t.tabId}`;
+      const shortTitle = (t.title || `Tab #${t.tabId}`).slice(0, 26);
+      opt.textContent = `标签 · ${shortTitle}${t.recording ? " [REC]" : ""}`;
+      targetSelect.appendChild(opt);
+    }
+
+    const hasVal = Array.from(targetSelect.options).some((o) => o.value === currentVal);
+    targetSelect.value = hasVal ? currentVal : `sid:${boundSid}`;
+    return;
+  }
+
   const autoOpt = document.createElement("option");
   autoOpt.value = "auto";
   autoOpt.textContent = "自动跟随 AI";
@@ -149,6 +187,21 @@ function renderTargetSelect(state) {
 
   const hasVal = Array.from(targetSelect.options).some((o) => o.value === currentVal);
   targetSelect.value = hasVal ? currentVal : "auto";
+}
+
+function renderBoundGroup(state) {
+  if (!boundSid || !groupPill) {
+    groupPill?.classList.add("hidden");
+    document.title = "CDPDeck 实况小窗";
+    return;
+  }
+  const g = state.boundGroup || { title: boundSid, color: "blue" };
+  const label = g.title || boundSid;
+  groupTitleEl.textContent = label;
+  groupPill.title = `绑定标签组：${label} (${boundSid})`;
+  groupDot.className = `group-dot color-${g.color || "blue"}`;
+  groupPill.classList.remove("hidden");
+  document.title = `${label} · CDPDeck 实况`;
 }
 
 function renderActivity(act) {
@@ -190,6 +243,7 @@ function renderState(state) {
     }
   }
 
+  renderBoundGroup(state);
   renderTargetSelect(state);
   btnFocus.disabled = !activeTabInfo;
 
@@ -273,11 +327,29 @@ function connectPort() {
 targetSelect.addEventListener("change", () => {
   const val = targetSelect.value;
   if (val.startsWith("tab:")) {
-    desiredConfig = { mode: "pin_tab", pinnedTabId: Number(val.slice(4)), pinnedSid: null };
+    desiredConfig = {
+      key: boundSid ? `sid:${boundSid}` : "auto",
+      boundSid,
+      mode: "pin_tab",
+      pinnedTabId: Number(val.slice(4)),
+      pinnedSid: boundSid
+    };
   } else if (val.startsWith("sid:")) {
-    desiredConfig = { mode: "pin_session", pinnedSid: val.slice(4), pinnedTabId: null };
+    desiredConfig = {
+      key: boundSid ? `sid:${boundSid}` : "auto",
+      boundSid,
+      mode: "pin_session",
+      pinnedSid: val.slice(4),
+      pinnedTabId: null
+    };
   } else {
-    desiredConfig = { mode: "auto", pinnedSid: null, pinnedTabId: null };
+    desiredConfig = {
+      key: boundSid ? `sid:${boundSid}` : "auto",
+      boundSid,
+      mode: boundSid ? "pin_session" : "auto",
+      pinnedSid: boundSid,
+      pinnedTabId: null
+    };
   }
   currentRenderedTabId = null;
   hasFrameForCurrentTab = false;

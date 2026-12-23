@@ -310,9 +310,9 @@ Commands:\n\
   record start [--format mp4|webm|gif|frames] [--max-width N] [--max-height N] [--quality N] [--every-nth-frame N] [--max-duration N] [--filename NAME]\n\
   record status\n\
   record stop\n\n\
-  monitor [open] [--focus] [-s <sid>] [--tab <id>]\n\
-  monitor status\n\
-  monitor close\n\n\
+  monitor [open] [-s <sid>] [--tab <id>] [--focus]\n\
+  monitor status [-s <sid>]\n\
+  monitor close [-s <sid>]\n\n\
 KeyVault / Secret Pipe Example:\n\
   cdpdeck type g1e5 -s sess-1 --stdin --clear --expect-origin https://example.com\n"
     );
@@ -752,18 +752,18 @@ fn run_inner(
 
     if cmd == "monitor" {
         let sub = positionals.get(1).map(|s| s.as_str()).unwrap_or("open");
+        let explicit_sid = flags
+            .get("s")
+            .or_else(|| flags.get("session"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let (method, params) = match sub {
             "open" => {
                 let mut m = serde_json::Map::new();
                 let focused = flags.get("focus").map(|v| v.as_bool()).unwrap_or(false)
                     || flags.get("focused").map(|v| v.as_bool()).unwrap_or(false);
                 m.insert("focused".into(), json!(focused));
-                let explicit_sid = flags
-                    .get("s")
-                    .or_else(|| flags.get("session"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
                 if let Some(s) = explicit_sid {
                     m.insert("sessionId".into(), json!(s));
                 }
@@ -772,8 +772,20 @@ fn run_inner(
                 }
                 ("monitor_open", Value::Object(m))
             }
-            "close" => ("monitor_close", json!({})),
-            "status" => ("monitor_status", json!({})),
+            "close" => {
+                let mut m = serde_json::Map::new();
+                if let Some(s) = explicit_sid {
+                    m.insert("sessionId".into(), json!(s));
+                }
+                ("monitor_close", Value::Object(m))
+            }
+            "status" => {
+                let mut m = serde_json::Map::new();
+                if let Some(s) = explicit_sid {
+                    m.insert("sessionId".into(), json!(s));
+                }
+                ("monitor_status", Value::Object(m))
+            }
             other => {
                 return Err(BridgeError::new(
                     ErrorCode::INVALID_PARAMS,

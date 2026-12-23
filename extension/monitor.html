@@ -51,6 +51,43 @@
     .badge.live .dot, .badge.rec .dot {
       animation: pulse 1.2s ease-in-out infinite;
     }
+    .group-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #0f172a;
+      border: 1px solid #334155;
+      color: #e2e8f0;
+      max-width: 150px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .group-pill.hidden { display: none; }
+    .group-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: #60a5fa;
+    }
+    .group-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .group-dot.color-blue { background: #60a5fa; }
+    .group-dot.color-purple { background: #c084fc; }
+    .group-dot.color-cyan { background: #22d3ee; }
+    .group-dot.color-green { background: #4ade80; }
+    .group-dot.color-pink { background: #f472b6; }
+    .group-dot.color-orange { background: #fb923c; }
+    .group-dot.color-yellow { background: #facc15; }
+    .group-dot.color-red { background: #f87171; }
+    .group-dot.color-grey { background: #94a3b8; }
     @keyframes pulse {
       0%, 100% { opacity: 1; }
       50% { opacity: 0.35; }
@@ -176,7 +213,11 @@
 <body>
   <div class="toolbar">
     <div id="statusBadge" class="badge"><span class="dot"></span><span id="statusText">IDLE</span></div>
-    <select id="targetSelect" title="切换跟随模式或锁定会话">
+    <div id="groupPill" class="group-pill hidden" title="当前绑定的标签组">
+      <span id="groupDot" class="group-dot"></span>
+      <span id="groupTitle" class="group-name"></span>
+    </div>
+    <select id="targetSelect" title="切换跟随模式或锁定标签">
       <option value="auto">自动跟随 AI</option>
     </select>
     <button id="btnPip" class="btn btn-primary" title="开启原生画中画，保持全局置顶不遮挡">置顶</button>
