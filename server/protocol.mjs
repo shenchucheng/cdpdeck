@@ -320,7 +320,10 @@ export const VALID_BRIDGE_METHODS = new Set([
   ...Object.values(TAB_ACTION_MAP),
   ...Object.values(ACT_ACTION_MAP),
   ...Object.values(DIRECT_TOOL_MAP),
-  ...Object.values(RECORD_ACTION_MAP)
+  ...Object.values(RECORD_ACTION_MAP),
+  "monitor_open",
+  "monitor_close",
+  "monitor_status"
 ]);
 
 export const VALID_CONTROL_METHODS = new Set(["daemon_status", "daemon_shutdown"]);

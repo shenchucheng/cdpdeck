@@ -310,6 +310,9 @@ Commands:\n\
   record start [--format mp4|webm|gif|frames] [--max-width N] [--max-height N] [--quality N] [--every-nth-frame N] [--max-duration N] [--filename NAME]\n\
   record status\n\
   record stop\n\n\
+  monitor [open] [--focus] [-s <sid>] [--tab <id>]\n\
+  monitor status\n\
+  monitor close\n\n\
 KeyVault / Secret Pipe Example:\n\
   cdpdeck type g1e5 -s sess-1 --stdin --clear --expect-origin https://example.com\n"
     );
@@ -744,6 +747,50 @@ fn run_inner(
         let keep_running = flags.get("keep-running").map(|v| v.as_bool()).unwrap_or(false);
         let res = run_service_command(sub, config_override_path, &ctx, keep_running)?;
         print_json(&res, pretty);
+        return Ok(0);
+    }
+
+    if cmd == "monitor" {
+        let sub = positionals.get(1).map(|s| s.as_str()).unwrap_or("open");
+        let (method, params) = match sub {
+            "open" => {
+                let mut m = serde_json::Map::new();
+                let focused = flags.get("focus").map(|v| v.as_bool()).unwrap_or(false)
+                    || flags.get("focused").map(|v| v.as_bool()).unwrap_or(false);
+                m.insert("focused".into(), json!(focused));
+                let explicit_sid = flags
+                    .get("s")
+                    .or_else(|| flags.get("session"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(s) = explicit_sid {
+                    m.insert("sessionId".into(), json!(s));
+                }
+                if flags.contains_key("tab") {
+                    m.insert("tabId".into(), json!(parse_int_opt(flags, "tab")?));
+                }
+                ("monitor_open", Value::Object(m))
+            }
+            "close" => ("monitor_close", json!({})),
+            "status" => ("monitor_status", json!({})),
+            other => {
+                return Err(BridgeError::new(
+                    ErrorCode::INVALID_PARAMS,
+                    format!("Unknown monitor subcommand '{other}'. Use 'open', 'status', or 'close'."),
+                ));
+            }
+        };
+        ensure_daemon_running(&ctx, 5000)?;
+        let peer = PeerClient::connect(
+            &ctx.cfg.host,
+            ctx.cfg.port,
+            &ctx.cfg.token,
+            ctx.cfg.auth_timeout_ms,
+        )?;
+        let res = peer.request(method, params, 15_000, now_ms() + 10_000);
+        peer.close();
+        print_json(&res?, pretty);
         return Ok(0);
     }
 

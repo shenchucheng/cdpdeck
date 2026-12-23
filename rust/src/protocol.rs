@@ -196,6 +196,9 @@ pub fn is_valid_bridge_method(method: &str) -> bool {
             | "record_start"
             | "record_stop"
             | "record_status"
+            | "monitor_open"
+            | "monitor_close"
+            | "monitor_status"
     )
 }
 
@@ -785,5 +788,8 @@ mod tests {
         }
         assert_eq!(budget_for("record", &json!({"action":"stop"})), 60_000);
         assert_eq!(budget_for("wait_for", &json!({"timeoutMs": 25000})), 30_000);
+        assert!(is_valid_bridge_method("monitor_open"));
+        assert!(is_valid_bridge_method("monitor_close"));
+        assert!(is_valid_bridge_method("monitor_status"));
     }
 }

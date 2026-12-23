@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   TOOLS,
+  VALID_BRIDGE_METHODS,
   budgetFor,
   negotiateProtocolVersion,
   validateToolArgs
@@ -12,6 +13,9 @@ describe("protocol.mjs validation, negotiation, and budgets", () => {
   it("exposes 9 tools", () => {
     assert.equal(TOOLS.length, 9);
     assert.ok(TOOLS.some((t) => t.name === "record"));
+    assert.ok(VALID_BRIDGE_METHODS.has("monitor_open"));
+    assert.ok(VALID_BRIDGE_METHODS.has("monitor_close"));
+    assert.ok(VALID_BRIDGE_METHODS.has("monitor_status"));
   });
 
   it("negotiates MCP protocol version", () => {

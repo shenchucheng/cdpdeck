@@ -224,6 +224,10 @@ Commands:
   record status
   record stop
 
+  monitor [open] [--focus] [-s <sid>] [--tab <id>]
+  monitor status
+  monitor close
+
 KeyVault / Secret Pipe Example:
   cdpdeck type g1e5 -s sess-1 --stdin --clear --expect-origin https://example.com
 `;
@@ -528,6 +532,40 @@ async function runCli(argv) {
       ensureDaemonRunning,
       runDaemonCommand
     });
+    process.stdout.write(JSON.stringify(res, null, flags.pretty ? 2 : 0) + "\n");
+    return 0;
+  }
+
+  if (cmd === "monitor") {
+    const sub = positionals[1] || "open";
+    let method;
+    let params = {};
+    if (sub === "open") {
+      method = "monitor_open";
+      const explicitSid =
+        typeof flags.s === "string" && flags.s.trim()
+          ? flags.s.trim()
+          : typeof flags.session === "string" && flags.session.trim()
+            ? flags.session.trim()
+            : undefined;
+      params = {
+        focused: Boolean(flags.focus || flags.focused),
+        ...(explicitSid ? { sessionId: explicitSid } : {}),
+        ...(flags.tab !== undefined ? { tabId: parseIntOpt(flags.tab, "tab") } : {})
+      };
+    } else if (sub === "close") {
+      method = "monitor_close";
+    } else if (sub === "status") {
+      method = "monitor_status";
+    } else {
+      throw new BridgeError(
+        ERROR_CODES.INVALID_PARAMS,
+        `Unknown monitor subcommand '${sub}'. Use 'open', 'status', or 'close'.`
+      );
+    }
+    const res = await withPeerClient(ctx, (peer) =>
+      peer.request(method, params, { timeoutMs: 15000, deadline: Date.now() + 10000 })
+    );
     process.stdout.write(JSON.stringify(res, null, flags.pretty ? 2 : 0) + "\n");
     return 0;
   }

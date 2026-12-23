@@ -412,6 +412,84 @@ async function openMonitorWindow({ focused = true, sid = null, tabId = null } = 
   }
 }
 
+async function closeMonitorWindow() {
+  const closedWinIds = new Set();
+  if (monitorWindowId != null) {
+    const wid = monitorWindowId;
+    monitorWindowId = null;
+    try {
+      await chrome.windows.remove(wid);
+      closedWinIds.add(wid);
+    } catch {
+      // window may already be closed
+    }
+  }
+  const monitorBase = chrome.runtime.getURL("monitor.html");
+  let remainingTabs = [];
+  try {
+    remainingTabs = await chrome.tabs.query({ url: `${monitorBase}*` });
+  } catch {
+    remainingTabs = [];
+  }
+  for (const t of remainingTabs) {
+    if (t.windowId != null && !closedWinIds.has(t.windowId)) {
+      try {
+        await chrome.windows.remove(t.windowId);
+        closedWinIds.add(t.windowId);
+        continue;
+      } catch {
+        // fallback to closing tab directly
+      }
+    }
+    if (t.id != null) {
+      await chrome.tabs.remove(t.id).catch(() => {});
+      closedWinIds.add(`tab:${t.id}`);
+    }
+  }
+  monitorWindowId = null;
+  return { ok: true, closed: closedWinIds.size > 0, closedCount: closedWinIds.size };
+}
+
+async function getMonitorStatus() {
+  let liveWinId = null;
+  if (monitorWindowId != null) {
+    try {
+      const w = await chrome.windows.get(monitorWindowId);
+      liveWinId = w?.id ?? null;
+    } catch {
+      monitorWindowId = null;
+    }
+  }
+  if (liveWinId == null) {
+    const monitorBase = chrome.runtime.getURL("monitor.html");
+    try {
+      const tabs = await chrome.tabs.query({ url: `${monitorBase}*` });
+      if (tabs.length > 0 && tabs[0].windowId != null) {
+        liveWinId = tabs[0].windowId;
+        monitorWindowId = liveWinId;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const snap = await buildMonitorSnapshot({ mode: "auto", pinnedSid: null, pinnedTabId: null });
+  let autoOpenMonitor = false;
+  try {
+    const s = await getSettings();
+    autoOpenMonitor = Boolean(s?.autoOpenMonitor);
+  } catch {
+    // ignore
+  }
+  return {
+    ok: true,
+    open: Boolean(liveWinId != null || monitorPorts.size > 0),
+    windowId: liveWinId,
+    connectedClients: monitorPorts.size,
+    activeTabId: snap.activeTabId ?? null,
+    autoOpenMonitor
+  };
+}
+
 function updateActionBadge() {
   if (!wsConnected) {
     chrome.action.setBadgeText({ text: "" });
@@ -4596,6 +4674,18 @@ async function handleCommand(method, params = {}, ctx = null) {
       });
       return { stopped: true, tabId: targetTabId, recordingId: stopped?.recordingId || null };
     }
+
+    case "monitor_open": {
+      const sid = typeof params.sessionId === "string" && params.sessionId.trim() ? params.sessionId.trim() : null;
+      const tabId = params.tabId != null && Number.isFinite(Number(params.tabId)) ? Number(params.tabId) : null;
+      return openMonitorWindow({ focused: Boolean(params.focused), sid, tabId });
+    }
+
+    case "monitor_close":
+      return closeMonitorWindow();
+
+    case "monitor_status":
+      return getMonitorStatus();
 
     default:
       throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `Unknown bridge method: ${method}`);
