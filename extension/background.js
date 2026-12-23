@@ -83,6 +83,11 @@ const monitorSubscribersByTab = new Map(); // tabId -> Set<Port>
 const monitorWindowsByKey = new Map(); // key ("auto" | "sid:<sid>") -> windowId
 const monitorOpenInFlightByKey = new Map(); // key -> Promise
 const lastActivityBySid = new Map(); // sid -> activity
+const panelSubscribersByTab = new Map(); // tabId -> expiresAtMs
+const latestScreencastFrameByTab = new Map(); // tabId -> { seq, data, width, height, ts }
+const panelFrameWaitersByTab = new Map(); // tabId -> Set<() => void>
+let screencastFrameSeq = 0;
+let panelSweepTimer = null;
 let lastActivity = null;
 let lastActiveTabId = null;
 
@@ -139,8 +144,78 @@ function unsubscribeMonitorsForTab(tabId) {
   monitorSubscribersByTab.delete(tabId);
 }
 
+function hasActivePanelSubscriber(tabId, now = Date.now()) {
+  const exp = panelSubscribersByTab.get(tabId);
+  return Number.isFinite(exp) && exp > now;
+}
+
+function wakePanelFrameWaiters(tabId) {
+  const waiters = panelFrameWaitersByTab.get(tabId);
+  if (!waiters) return;
+  panelFrameWaitersByTab.delete(tabId);
+  for (const fn of waiters) {
+    try {
+      fn();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function waitForPanelFrame(tabId, timeoutMs) {
+  if (timeoutMs <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const set = panelFrameWaitersByTab.get(tabId);
+      if (set) {
+        set.delete(finish);
+        if (set.size === 0) panelFrameWaitersByTab.delete(tabId);
+      }
+      resolve();
+    };
+    let set = panelFrameWaitersByTab.get(tabId);
+    if (!set) {
+      set = new Set();
+      panelFrameWaitersByTab.set(tabId, set);
+    }
+    set.add(finish);
+    const timer = setTimeout(finish, timeoutMs);
+  });
+}
+
+function ensurePanelSweepTimer() {
+  if (panelSweepTimer) return;
+  panelSweepTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [tid, exp] of Array.from(panelSubscribersByTab.entries())) {
+      if (!Number.isFinite(exp) || exp <= now) {
+        panelSubscribersByTab.delete(tid);
+        wakePanelFrameWaiters(tid);
+        void releaseScreencastIfUnused(tid, { stopCdp: true });
+      }
+    }
+    if (panelSubscribersByTab.size === 0 && panelSweepTimer) {
+      clearInterval(panelSweepTimer);
+      panelSweepTimer = null;
+    }
+  }, 3000);
+}
+
 function clearAllMonitorSubscriptions() {
   monitorSubscribersByTab.clear();
+  panelSubscribersByTab.clear();
+  latestScreencastFrameByTab.clear();
+  for (const tid of Array.from(panelFrameWaitersByTab.keys())) {
+    wakePanelFrameWaiters(tid);
+  }
+  if (panelSweepTimer) {
+    clearInterval(panelSweepTimer);
+    panelSweepTimer = null;
+  }
   for (const info of monitorPorts.values()) {
     info.subscribedTabId = null;
   }
@@ -150,7 +225,7 @@ async function startMonitorScreencastForTab(tabId) {
   if (tabId == null || pausedFlag) return false;
   return locks.withLock(`rec:${tabId}`, async () => {
     if (pausedFlag || !ownership.getTab(tabId)) return false;
-    if ((monitorSubscribersByTab.get(tabId)?.size || 0) === 0) return false;
+    if ((monitorSubscribersByTab.get(tabId)?.size || 0) === 0 && !hasActivePanelSubscriber(tabId)) return false;
     if (activeRecordings.has(tabId) || screencastTabs.has(tabId)) {
       return true;
     }
@@ -167,7 +242,7 @@ async function startMonitorScreencastForTab(tabId) {
       return false;
     }
     if (pausedFlag || !attachedTabs.has(tabId)) return false;
-    if ((monitorSubscribersByTab.get(tabId)?.size || 0) === 0) return false;
+    if ((monitorSubscribersByTab.get(tabId)?.size || 0) === 0 && !hasActivePanelSubscriber(tabId)) return false;
     if (activeRecordings.has(tabId) || screencastTabs.has(tabId)) return true;
     const startGen = tabNavGen.get(tabId) || 0;
     if (!focusEmulatedTabs.has(tabId)) {
@@ -206,7 +281,7 @@ async function startMonitorScreencastForTab(tabId) {
 async function releaseScreencastIfUnused(tabId, { stopCdp = true } = {}) {
   if (tabId == null) return;
   return locks.withLock(`rec:${tabId}`, async () => {
-    if (!shouldStopScreencast(tabId, { activeRecordings, monitorSubscribersByTab })) return;
+    if (!shouldStopScreencast(tabId, { activeRecordings, monitorSubscribersByTab, panelSubscribersByTab })) return;
     if (!screencastTabs.has(tabId)) return;
     screencastTabs.delete(tabId);
     if (stopCdp && attachedTabs.has(tabId)) {
@@ -596,6 +671,272 @@ async function getMonitorStatus({ sid = null } = {}) {
   };
 }
 
+async function applyEnabledSetting(enabled) {
+  return locks.withLock("popup:settings", async () => {
+    const isDisable = enabled === false;
+    pauseSettingGen += 1;
+    const myPauseGen = pauseSettingGen;
+    pausedFlag = isDisable;
+    if (!isDisable && pauseRetryTimer) {
+      clearTimeout(pauseRetryTimer);
+      pauseRetryTimer = null;
+    }
+    try {
+      await chrome.storage.local.set({ enabled: !isDisable });
+      lastCommittedPaused = pausedFlag;
+    } catch (err) {
+      pausedFlag = lastCommittedPaused;
+      if (pausedFlag && getTrackedDebuggerTabs().length > 0) {
+        schedulePauseRetry(pauseSettingGen);
+      }
+      throw new BridgeError(ERROR_CODES.INTERNAL, `保存设置失败: ${err?.message || err}`);
+    }
+    let pauseResult = null;
+    if (isDisable) {
+      pauseResult = await pauseAndDetachAll(myPauseGen);
+    }
+    updateActionBadge();
+    syncAllMonitorPorts({ startStream: !pausedFlag });
+    return { ok: true, paused: pausedFlag, remainingAttached: pauseResult?.remainingAttached || [] };
+  });
+}
+
+async function handlePanelState(params = {}) {
+  const rawSid = typeof params.sessionId === "string" && params.sessionId.trim() ? params.sessionId.trim() : null;
+  const rawTabId = params.tabId != null && Number.isFinite(Number(params.tabId)) ? Number(params.tabId) : null;
+  const mode =
+    params.mode === "pin_tab" && rawTabId != null
+      ? "pin_tab"
+      : params.mode === "pin_session" && rawSid
+        ? "pin_session"
+        : rawTabId != null
+          ? "pin_tab"
+          : rawSid
+            ? "pin_session"
+            : "auto";
+  const includeFrame = Boolean(params.includeFrame);
+  const afterFrameSeq = Number.isFinite(Number(params.afterFrameSeq)) ? Number(params.afterFrameSeq) : 0;
+  const waitMs = Math.max(0, Math.min(2000, Math.floor(Number(params.waitMs) || 0)));
+  const keepAliveMs = Math.max(2000, Math.min(15000, Math.floor(Number(params.keepAliveMs) || 6000)));
+
+  const snap = await buildMonitorSnapshot({
+    key: monitorKeyFor(rawSid),
+    boundSid: null,
+    mode,
+    pinnedSid: rawSid,
+    pinnedTabId: rawTabId
+  });
+
+  let frame = null;
+  const activeTabId = snap.activeTabId ?? null;
+  if (includeFrame && !pausedFlag && activeTabId != null) {
+    panelSubscribersByTab.set(activeTabId, Date.now() + keepAliveMs);
+    ensurePanelSweepTimer();
+    const started = await startMonitorScreencastForTab(activeTabId);
+    if (started) {
+      let cur = latestScreencastFrameByTab.get(activeTabId) || null;
+      if ((!cur || cur.seq <= afterFrameSeq) && waitMs > 0) {
+        await waitForPanelFrame(activeTabId, waitMs);
+        cur = latestScreencastFrameByTab.get(activeTabId) || null;
+      }
+      if (!cur && !pausedFlag && attachedTabs.has(activeTabId)) {
+        try {
+          const [shot, dims] = await Promise.all([
+            chrome.debugger.sendCommand({ tabId: activeTabId }, "Page.captureScreenshot", {
+              format: "jpeg",
+              quality: 65
+            }),
+            chrome.debugger
+              .sendCommand({ tabId: activeTabId }, "Runtime.evaluate", {
+                expression: "({ w: window.innerWidth || 0, h: window.innerHeight || 0 })",
+                returnByValue: true
+              })
+              .catch(() => null)
+          ]);
+          if (shot?.data) {
+            screencastFrameSeq += 1;
+            const w = Number(dims?.result?.value?.w) || 960;
+            const h = Number(dims?.result?.value?.h) || 600;
+            cur = {
+              seq: screencastFrameSeq,
+              data: shot.data,
+              width: w,
+              height: h,
+              ts: Date.now()
+            };
+            latestScreencastFrameByTab.set(activeTabId, cur);
+          }
+        } catch {
+          // non-fatal; next poll will receive screencast frame
+        }
+      }
+      if (cur && cur.seq > afterFrameSeq) {
+        frame = cur;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    ...snap,
+    frameSeq: latestScreencastFrameByTab.get(activeTabId)?.seq || 0,
+    frame
+  };
+}
+
+async function handlePanelControl(params = {}) {
+  const action = String(params.action || "").trim();
+  if (action === "pause") {
+    return applyEnabledSetting(false);
+  }
+  if (action === "resume") {
+    return applyEnabledSetting(true);
+  }
+  if (action === "focus_tab") {
+    const tabId = Number(params.tabId);
+    if (!Number.isInteger(tabId) || tabId < 1) {
+      throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "focus_tab requires a valid tabId.");
+    }
+    const tab = await chrome.tabs.get(tabId);
+    await chrome.tabs.update(tabId, { active: true });
+    if (tab.windowId != null) {
+      await chrome.windows.update(tab.windowId, { focused: true });
+    }
+    return { ok: true, tabId, windowId: tab.windowId ?? null };
+  }
+  if (action === "open_popup") {
+    const sid = typeof params.sessionId === "string" && params.sessionId.trim() ? params.sessionId.trim() : null;
+    const tabId = params.tabId != null && Number.isFinite(Number(params.tabId)) ? Number(params.tabId) : null;
+    return openMonitorWindow({ focused: true, sid, tabId });
+  }
+  throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `Unknown panel control action: ${action}`);
+}
+
+const PANEL_KEY_MAP = {
+  Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
+  Backspace: { key: "Backspace", code: "Backspace", keyCode: 8 },
+  Tab: { key: "Tab", code: "Tab", keyCode: 9 },
+  Escape: { key: "Escape", code: "Escape", keyCode: 27 },
+  Delete: { key: "Delete", code: "Delete", keyCode: 46 },
+  ArrowUp: { key: "ArrowUp", code: "ArrowUp", keyCode: 38 },
+  ArrowDown: { key: "ArrowDown", code: "ArrowDown", keyCode: 40 },
+  ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", keyCode: 37 },
+  ArrowRight: { key: "ArrowRight", code: "ArrowRight", keyCode: 39 },
+  Space: { key: " ", code: "Space", keyCode: 32, text: " " }
+};
+
+async function handlePanelInput(params = {}) {
+  const tabId = Number(params.tabId);
+  if (!Number.isInteger(tabId) || tabId < 1) {
+    throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "panel_input requires a valid tabId.");
+  }
+  if (!ownership.getTab(tabId)) {
+    throw new BridgeError(ERROR_CODES.TAB_NOT_OWNED, `Tab #${tabId} is not owned by any CDPDeck session.`);
+  }
+  const kind = String(params.kind || "").trim();
+  if (!["click", "wheel", "text", "key"].includes(kind)) {
+    throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `Invalid panel_input kind: ${kind}`);
+  }
+
+  let attachedTemporarily = false;
+  if (!pausedFlag) {
+    await ensureDebugger(tabId, null);
+  } else {
+    try {
+      await chrome.debugger.attach({ tabId }, "1.3");
+      attachedTemporarily = true;
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (!msg.includes("Already attached")) {
+        throw new BridgeError(ERROR_CODES.INTERNAL, `Takeover attach failed: ${msg}`);
+      }
+    }
+  }
+
+  const send = (method, cmdParams) => chrome.debugger.sendCommand({ tabId }, method, cmdParams);
+  try {
+    if (kind === "click") {
+      const x = Math.max(0, Math.round(Number(params.x) || 0));
+      const y = Math.max(0, Math.round(Number(params.y) || 0));
+      const button = params.button === "right" || params.button === "middle" ? params.button : "left";
+      const clickCount = Math.max(1, Math.min(3, Math.floor(Number(params.clickCount) || 1)));
+      const modifiers = Number.isFinite(Number(params.modifiers)) ? Number(params.modifiers) : 0;
+      await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, modifiers });
+      await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount, modifiers });
+      await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, clickCount, modifiers });
+    } else if (kind === "wheel") {
+      const x = Math.max(0, Math.round(Number(params.x) || 0));
+      const y = Math.max(0, Math.round(Number(params.y) || 0));
+      const deltaX = Math.max(-2000, Math.min(2000, Math.round(Number(params.deltaX) || 0)));
+      const deltaY = Math.max(-2000, Math.min(2000, Math.round(Number(params.deltaY) || 0)));
+      await send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX, deltaY });
+    } else if (kind === "text") {
+      const text = typeof params.text === "string" ? params.text : "";
+      if (!text || text.length > 4000) {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, "text must be 1..4000 characters.");
+      }
+      await send("Input.insertText", { text });
+    } else if (kind === "key") {
+      const rawKey = String(params.key || "");
+      const mapped = PANEL_KEY_MAP[rawKey];
+      const modifiers = Number.isFinite(Number(params.modifiers)) ? Number(params.modifiers) : 0;
+      if (mapped) {
+        await send("Input.dispatchKeyEvent", {
+          type: "rawKeyDown",
+          key: mapped.key,
+          code: mapped.code,
+          windowsVirtualKeyCode: mapped.keyCode,
+          nativeVirtualKeyCode: mapped.keyCode,
+          modifiers
+        });
+        if (mapped.text) {
+          await send("Input.dispatchKeyEvent", {
+            type: "char",
+            key: mapped.key,
+            code: mapped.code,
+            text: mapped.text,
+            unmodifiedText: mapped.text,
+            windowsVirtualKeyCode: mapped.keyCode,
+            modifiers
+          });
+        }
+        await send("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: mapped.key,
+          code: mapped.code,
+          windowsVirtualKeyCode: mapped.keyCode,
+          nativeVirtualKeyCode: mapped.keyCode,
+          modifiers
+        });
+      } else if (rawKey.length === 1) {
+        const ch = rawKey;
+        const vk = ch.toUpperCase().charCodeAt(0);
+        await send("Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key: ch,
+          text: ch,
+          unmodifiedText: ch,
+          windowsVirtualKeyCode: vk,
+          modifiers
+        });
+        await send("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: ch,
+          windowsVirtualKeyCode: vk,
+          modifiers
+        });
+      } else {
+        throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `Unsupported key: ${rawKey}`);
+      }
+    }
+    return { ok: true, tabId, kind };
+  } finally {
+    if (attachedTemporarily) {
+      await chrome.debugger.detach({ tabId }).catch(() => {});
+    }
+  }
+}
+
 function updateActionBadge() {
   if (!wsConnected) {
     chrome.action.setBadgeText({ text: "" });
@@ -623,7 +964,7 @@ async function stopTabRecording(
     if (reason === "paused" || reason === "tab_closed" || reason === "url_blocked" || reason === "debugger_detached") {
       unsubscribeMonitorsForTab(tabId);
     }
-    const shouldStop = shouldStopScreencast(tabId, { activeRecordings, monitorSubscribersByTab });
+    const shouldStop = shouldStopScreencast(tabId, { activeRecordings, monitorSubscribersByTab, panelSubscribersByTab });
     if (shouldStop) {
       screencastTabs.delete(tabId);
       if (stopCdp && attachedTabs.has(tabId)) {
@@ -1014,20 +1355,32 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const frameData = params?.data || "";
     const frameWidth = params?.metadata?.deviceWidth ?? 0;
     const frameHeight = params?.metadata?.deviceHeight ?? 0;
-    if (!pausedFlag && subs && subs.size > 0 && frameData) {
-      const msg = {
-        type: "frame",
-        tabId,
+    if (!pausedFlag && frameData) {
+      const ts = Date.now();
+      screencastFrameSeq += 1;
+      latestScreencastFrameByTab.set(tabId, {
+        seq: screencastFrameSeq,
+        data: frameData,
         width: frameWidth,
         height: frameHeight,
-        ts: Date.now(),
-        data: frameData
-      };
-      for (const port of Array.from(subs)) {
-        try {
-          port.postMessage(msg);
-        } catch {
-          detachPortFromTab(port, tabId);
+        ts
+      });
+      wakePanelFrameWaiters(tabId);
+      if (subs && subs.size > 0) {
+        const msg = {
+          type: "frame",
+          tabId,
+          width: frameWidth,
+          height: frameHeight,
+          ts,
+          data: frameData
+        };
+        for (const port of Array.from(subs)) {
+          try {
+            port.postMessage(msg);
+          } catch {
+            detachPortFromTab(port, tabId);
+          }
         }
       }
     }
@@ -1060,7 +1413,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
         notifyLeader: false,
         stopCdp: true
       });
-    } else if (pausedFlag || !monitorSubscribersByTab.get(tabId)?.size) {
+    } else if (pausedFlag || (!monitorSubscribersByTab.get(tabId)?.size && !hasActivePanelSubscriber(tabId))) {
       void releaseScreencastIfUnused(tabId, { stopCdp: true });
     }
     return;
@@ -2666,6 +3019,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   const removedSid = ownership.getTab(tabId)?.sid || null;
   unsubscribeMonitorsForTab(tabId);
+  panelSubscribersByTab.delete(tabId);
+  latestScreencastFrameByTab.delete(tabId);
+  wakePanelFrameWaiters(tabId);
   screencastTabs.delete(tabId);
   if (lastActiveTabId === tabId) lastActiveTabId = null;
   void stopTabRecording(tabId, { reason: "tab_closed", notifyLeader: true, stopCdp: false });
@@ -2807,12 +3163,22 @@ void ensureReady().catch(() => {});
 
 // ---- Command Handlers ----
 
+const PAUSE_EXEMPT_METHODS = new Set([
+  "ping",
+  "monitor_open",
+  "monitor_close",
+  "monitor_status",
+  "panel_state",
+  "panel_control",
+  "panel_input"
+]);
+
 async function handleCommand(method, params = {}, ctx = null) {
   await runCtxStorage(ensureReady(), ctx, "init_ready", 10000);
   assertContextActive(ctx);
 
   const settings = await getSettings(ctx);
-  if (!settings.enabled && method !== "ping") {
+  if (!settings.enabled && !PAUSE_EXEMPT_METHODS.has(method)) {
     throw new BridgeError(ERROR_CODES.PAUSED, "CDPDeck is currently paused in the Chrome extension popup.");
   }
 
@@ -4808,6 +5174,15 @@ async function handleCommand(method, params = {}, ctx = null) {
       return getMonitorStatus({ sid });
     }
 
+    case "panel_state":
+      return handlePanelState(params);
+
+    case "panel_control":
+      return handlePanelControl(params);
+
+    case "panel_input":
+      return handlePanelInput(params);
+
     default:
       throw new BridgeError(ERROR_CODES.INVALID_PARAMS, `Unknown bridge method: ${method}`);
   }
@@ -5054,7 +5429,7 @@ async function connectWs() {
             activeRecordings.delete(ackTabId);
             updateActionBadge();
           }
-          if (shouldStopScreencast(ackTabId, { activeRecordings, monitorSubscribersByTab })) {
+          if (shouldStopScreencast(ackTabId, { activeRecordings, monitorSubscribersByTab, panelSubscribersByTab })) {
             screencastTabs.delete(ackTabId);
             if (attachedTabs.has(ackTabId)) {
               const stopCmd = chrome.debugger.sendCommand({ tabId: ackTabId }, "Page.stopScreencast").catch(() => {});

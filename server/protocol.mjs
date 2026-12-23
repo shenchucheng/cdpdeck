@@ -323,7 +323,10 @@ export const VALID_BRIDGE_METHODS = new Set([
   ...Object.values(RECORD_ACTION_MAP),
   "monitor_open",
   "monitor_close",
-  "monitor_status"
+  "monitor_status",
+  "panel_state",
+  "panel_control",
+  "panel_input"
 ]);
 
 export const VALID_CONTROL_METHODS = new Set(["daemon_status", "daemon_shutdown"]);

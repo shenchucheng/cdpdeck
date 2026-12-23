@@ -181,6 +181,17 @@ describe("extension/lib pure modules", () => {
     monitorSubscribersByTab.get(10).clear();
     assert.equal(shouldStopScreencast(10, { activeRecordings, monitorSubscribersByTab }), true);
 
+    // Side-pane panel lease keeps screencast alive until expiry
+    const panelSubscribersByTab = new Map([[10, 2000]]);
+    assert.equal(
+      shouldStopScreencast(10, { activeRecordings, monitorSubscribersByTab, panelSubscribersByTab, now: 1500 }),
+      false
+    );
+    assert.equal(
+      shouldStopScreencast(10, { activeRecordings, monitorSubscribersByTab, panelSubscribersByTab, now: 2000 }),
+      true
+    );
+
     // Target resolution for auto / pin_session / pin_tab
     const ownedTabs = [
       { tabId: 1, sid: "s1", lastUsed: 10 },

@@ -2,6 +2,7 @@ use crate::auth::ServerConfig;
 use crate::daemon::run_daemon;
 use crate::errors::{BridgeError, ErrorCode};
 use crate::mcp::run_mcp_server;
+use crate::panel_mcp::run_panel_mcp_server;
 use crate::peer::{check_hub_health, PeerClient};
 use crate::protocol::{budget_for, resolve_bridge_method, validate_expect_origin, validate_tool_args};
 use crate::service::{build_wslenv, run_service_command};
@@ -55,7 +56,7 @@ fn read_client_meta() -> Option<ClientMeta> {
     serde_json::from_str::<ClientMeta>(&text).ok()
 }
 
-fn resolve_client_context(config_override: Option<&str>) -> Result<ClientContext, BridgeError> {
+pub(crate) fn resolve_client_context(config_override: Option<&str>) -> Result<ClientContext, BridgeError> {
     let meta = read_client_meta();
     let mut cfg_path = config_override.map(PathBuf::from);
     if cfg_path.is_none() {
@@ -286,7 +287,8 @@ Global Options:\n\
 Commands:\n\
   daemon status|start|stop|restart\n\
   service install|uninstall|status [--keep-running]\n\
-  mcp                      Run stdio MCP server (backed by shared Hub/Daemon)\n\n\
+  mcp                      Run stdio MCP server (backed by shared Hub/Daemon)\n\
+  panel-mcp                Run lean Antigravity side-pane Live Monitor MCP App\n\n\
   open <url> [--title T] [--active]\n\
   tab list [--all]\n\
   tab open [url] [--title T] [--active]\n\
@@ -708,6 +710,10 @@ pub fn run() -> i32 {
 
     if cmd == "mcp" {
         return run_mcp_server(config_override_path.as_deref());
+    }
+
+    if cmd == "panel-mcp" {
+        return run_panel_mcp_server(config_override_path.as_deref());
     }
 
     if cmd == "daemon" && positionals.get(1).map(|s| s.as_str()) == Some("run") {

@@ -199,6 +199,9 @@ pub fn is_valid_bridge_method(method: &str) -> bool {
             | "monitor_open"
             | "monitor_close"
             | "monitor_status"
+            | "panel_state"
+            | "panel_control"
+            | "panel_input"
     )
 }
 
@@ -791,5 +794,8 @@ mod tests {
         assert!(is_valid_bridge_method("monitor_open"));
         assert!(is_valid_bridge_method("monitor_close"));
         assert!(is_valid_bridge_method("monitor_status"));
+        assert!(is_valid_bridge_method("panel_state"));
+        assert!(is_valid_bridge_method("panel_control"));
+        assert!(is_valid_bridge_method("panel_input"));
     }
 }

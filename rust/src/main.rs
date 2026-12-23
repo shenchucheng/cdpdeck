@@ -6,6 +6,7 @@ mod errors;
 mod hub;
 mod logger;
 mod mcp;
+mod panel_mcp;
 mod peer;
 mod protocol;
 mod recorder;

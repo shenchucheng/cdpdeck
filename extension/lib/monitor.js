@@ -157,10 +157,16 @@ export function computeMonitorWindowBounds(refWin, { width = 480, height = 360, 
   };
 }
 
-export function shouldStopScreencast(tabId, { activeRecordings, monitorSubscribersByTab }) {
+export function shouldStopScreencast(
+  tabId,
+  { activeRecordings, monitorSubscribersByTab, panelSubscribersByTab = null, now = Date.now() }
+) {
   if (activeRecordings?.has?.(tabId)) return false;
   const subs = monitorSubscribersByTab?.get?.(tabId);
-  return !subs || subs.size === 0;
+  if (subs && subs.size > 0) return false;
+  const panelExp = panelSubscribersByTab?.get?.(tabId);
+  if (Number.isFinite(panelExp) && panelExp > now) return false;
+  return true;
 }
 
 export function resolveMonitorTargetTab({

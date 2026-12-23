@@ -16,6 +16,9 @@ describe("protocol.mjs validation, negotiation, and budgets", () => {
     assert.ok(VALID_BRIDGE_METHODS.has("monitor_open"));
     assert.ok(VALID_BRIDGE_METHODS.has("monitor_close"));
     assert.ok(VALID_BRIDGE_METHODS.has("monitor_status"));
+    assert.ok(VALID_BRIDGE_METHODS.has("panel_state"));
+    assert.ok(VALID_BRIDGE_METHODS.has("panel_control"));
+    assert.ok(VALID_BRIDGE_METHODS.has("panel_input"));
   });
 
   it("negotiates MCP protocol version", () => {

@@ -10,6 +10,7 @@ recordings/
 
 # Dependencies & OS/editor artifacts
 node_modules/
+panel/node_modules/
 rust/target/
 bin/
 .DS_Store
