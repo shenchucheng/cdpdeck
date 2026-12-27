@@ -103,7 +103,7 @@ let wheelAccX = 0;
 let wheelAccY = 0;
 let wheelPos = { x: 0, y: 0 };
 
-const app = new App({ name: "CDPDeck 实况", version: "0.4.0-dev" }, {});
+const app = new App({ name: "CDPDeck 实况", version: "0.4.0" }, {});
 
 function drawPlaceholder(title: string, sub: string) {
   const w = canvas.width || 960;
